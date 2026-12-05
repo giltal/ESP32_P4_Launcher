@@ -151,14 +151,13 @@ void app_main(void)
     if (bsp_audio_init() != ESP_OK)
         ESP_LOGW(TAG, "no audio");
 
-    if (bsp_sdcard_mount("/sd") != ESP_OK) {
-        ESP_LOGE(TAG, "no SD card — DevLink file commands will fail");
-        xTaskCreate(sd_retry_task, "sd_retry", 4096, NULL, 2, NULL);
-    }
-
     ESP_ERROR_CHECK(lx_app_init(lx_devlink_app_log, on_app_exit));
     if (lx_input_init(on_system_input) != ESP_OK)
         ESP_LOGE(TAG, "input init failed — DevLink injection only");
+    if (bsp_sdcard_mount("/sd") != ESP_OK) {
+        ESP_LOGE(TAG, "no storage — DevLink file commands will fail");
+        xTaskCreate(sd_retry_task, "sd_retry", 4096, NULL, 2, NULL);
+    }
     if (lx_net_init() != ESP_OK) ESP_LOGE(TAG, "network init failed");
     ESP_ERROR_CHECK(lx_devlink_start());
     if (bsp_info()->caps & BSP_CAP_AUDIO) {
