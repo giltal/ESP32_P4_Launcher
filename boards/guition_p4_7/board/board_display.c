@@ -78,6 +78,7 @@ static const jd9165_lcd_init_cmd_t s_init_v1[] = {
     CMD(0x13, 0x36, 0x2C, 0x2E, 0x3C, 0x38, 0x35, 0x35, 0x32, 0x2E, 0x1D, 0x2B, 0x21, 0x16, 0x29),
     CMD(0x30, 0x0A), CMD(0x02, 0x4F), CMD(0x0B, 0x40), CMD(0x12, 0x3E), CMD(0x13, 0x78), CMD(0x30, 0x0D),
     CMD(0x0D, 0x04), CMD(0x10, 0x0C), CMD(0x11, 0x0C), CMD(0x12, 0x0C), CMD(0x13, 0x0C), CMD(0x30, 0x00),
+    CMD(0x3A, 0x55),        /* COLMOD 16-bit, as ESPHome sends: some V1 panels show vertical streaks without it (#119) */
     CMD_DELAY(0x11, 120),   /* SLPOUT */
     CMD_DELAY(0x29, 20),    /* DISPON */
 };
@@ -92,7 +93,7 @@ typedef struct {
 
 static const panel_t k_panel_v1 __attribute__((unused)) = {   /* v3 builds: never detected */
     "V1", s_init_v1, sizeof(s_init_v1) / sizeof(s_init_v1[0]), BOARD_LCD_RST_GPIO_V1,
-    54, 40, 160, 160, 10, 23, 12,
+    54, 20, 160, 160, 10, 23, 12,     /* hsync pulse 20, as ESPHome configs for this board use (#119) */
 };
 static const panel_t k_panel_new = {
     "new", s_init_new, sizeof(s_init_new) / sizeof(s_init_new[0]), BOARD_LCD_RST_GPIO_NEW,
