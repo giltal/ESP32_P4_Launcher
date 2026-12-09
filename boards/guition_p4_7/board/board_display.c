@@ -177,14 +177,14 @@ static const panel_t *detect_panel(esp_lcd_panel_io_handle_t io)
     /* TEST 119b: report what detection sees, then use V1 regardless; GPIO 5 pulsed as panel reset (ESPHome) */
     {
         esp_err_t a = esp_lcd_panel_io_rx_param(io, 0x04, id, 3);
-        ESP_LOGW(TAG, "TEST119b: ID read with both resets high: %s %02X %02X %02X", esp_err_to_name(a), id[0], id[1], id[2]);
+        ESP_LOGW(TAG, "TEST119c: ID read with both resets high: %s %02X %02X %02X", esp_err_to_name(a), id[0], id[1], id[2]);
         gpio_set_level(BOARD_LCD_RST_GPIO_NEW, 0);
         vTaskDelay(pdMS_TO_TICKS(20));
         esp_log_level_set("lcd.dsi", ESP_LOG_NONE);
         esp_err_t b = esp_lcd_panel_io_rx_param(io, 0x04, id, 3);
         esp_log_level_set("lcd.dsi", ESP_LOG_INFO);
         gpio_set_level(BOARD_LCD_RST_GPIO_NEW, 1);
-        ESP_LOGW(TAG, "TEST119b: ID read with GPIO 0 low: %s -> normal detection would pick %s", esp_err_to_name(b),
+        ESP_LOGW(TAG, "TEST119c: ID read with GPIO 0 low: %s -> normal detection would pick %s", esp_err_to_name(b),
                  a != ESP_OK ? "V1 (no answer)" : b != ESP_OK ? "new" : "V1");
         gpio_reset_pin(BOARD_LCD_RST_GPIO_NEW);
         /* GPIO 5 is only a guess (ESPHome's config for this board): open drain, low for 20 ms, then given
@@ -197,9 +197,9 @@ static const panel_t *detect_panel(esp_lcd_panel_io_handle_t io)
         gpio_set_level(5, 1);
         gpio_reset_pin(5);                                     /* input again (with its default pull-up) */
         vTaskDelay(pdMS_TO_TICKS(150));
-        ESP_LOGW(TAG, "TEST119b: GPIO 5 reset pulsed; using V1 settings");
-        s_detected = 0x9165A5A0u;
-        return &k_panel_v1;
+        ESP_LOGW(TAG, "TEST119c: GPIO 5 reset pulsed; using the 2026 panel's table and timing");
+        s_detected = 0x9165A5A1u;
+        return &k_panel_new;
     }
     if (esp_lcd_panel_io_rx_param(io, 0x04, id, 3) != ESP_OK) {
         ESP_LOGW(TAG, "panel does not answer: V1 settings");
@@ -237,7 +237,7 @@ esp_err_t bsp_display_init(void)
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_dbi(bus, &dbi_cfg, &io), TAG, "DBI io");
 
     const panel_t *pn = detect_panel(io);
-    s_is_y = pn == &k_panel_new;
+    s_is_y = false;   /* TEST 119c: their board is a JC1060P470C_I: keep its own audio pins, never the _Y ones */
     esp_lcd_dpi_panel_config_t dpi_cfg = {
         .dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_DEFAULT,
         .dpi_clock_freq_mhz = pn->pclk_mhz,
