@@ -79,6 +79,7 @@ static const jd9165_lcd_init_cmd_t s_init_v1[] = {
     CMD(0x30, 0x0A), CMD(0x02, 0x4F), CMD(0x0B, 0x40), CMD(0x12, 0x3E), CMD(0x13, 0x78), CMD(0x30, 0x0D),
     CMD(0x0D, 0x04), CMD(0x10, 0x0C), CMD(0x11, 0x0C), CMD(0x12, 0x0C), CMD(0x13, 0x0C), CMD(0x30, 0x00),
     CMD(0x3A, 0x55),        /* COLMOD 16-bit, as ESPHome sends: some V1 panels show vertical streaks without it (#119) */
+    CMD_DELAY(0x20, 0),     /* INVOFF, as ESPHome sends */
     CMD_DELAY(0x11, 120),   /* SLPOUT */
     CMD_DELAY(0x29, 20),    /* DISPON */
 };
@@ -94,6 +95,12 @@ typedef struct {
 static const panel_t k_panel_v1 __attribute__((unused)) = {   /* v3 builds: never detected */
     "V1", s_init_v1, sizeof(s_init_v1) / sizeof(s_init_v1[0]), BOARD_LCD_RST_GPIO_V1,
     54, 20, 160, 160, 10, 23, 12,     /* hsync pulse 20, as ESPHome configs for this board use (#119) */
+};
+/* The V1 panel on boards that reset it on GPIO 5, not 27 (#119: a JC1060P470C_I from 2025, date code 2537):
+ * detect_panel pulses GPIO 5 itself (open drain), the driver gets no reset pin and sends SWRESET */
+static const panel_t k_panel_v1_g5 __attribute__((unused)) = {
+    "V1, GPIO 5 reset", s_init_v1, sizeof(s_init_v1) / sizeof(s_init_v1[0]), -1,
+    54, 20, 160, 160, 10, 23, 12,
 };
 static const panel_t k_panel_new = {
     "new", s_init_new, sizeof(s_init_new) / sizeof(s_init_new[0]), BOARD_LCD_RST_GPIO_NEW,
@@ -139,8 +146,9 @@ static void backlight_init(void)
 /*
  * Which panel: both are JD9165s and read the same (zero) IDs, but they reset on different pins: the V1
  * panel on GPIO 27, the 2026 "New Panel" on GPIO 0. With GPIO 0 held low the new panel stops answering
- * (Read Display ID times out); the V1 panel keeps answering. A v1.x-chip board can have either; the
- * v3.x-chip boards (BOARD_CHIP_V3) all have the new one.
+ * (Read Display ID times out); the V1 panel keeps answering. A V1 panel that also keeps answering with
+ * GPIO 27 held low resets on GPIO 5 (#119; without that reset its picture is ghosted). A v1.x-chip board
+ * can have any of them; the v3.x-chip boards (BOARD_CHIP_V3) all have the new one.
  */
 static bool s_is_y;
 
@@ -148,6 +156,22 @@ bool board_is_y(void)
 {
     return s_is_y;
 }
+
+#ifndef BOARD_CHIP_V3
+/* GPIO 5 is a header pin on the boards that don't use it as the panel reset: open drain, only pulled low
+ * for 20 ms and then an input again, so it never drives anything connected there high */
+static void reset_gpio5(void)
+{
+    gpio_set_level(5, 1);
+    gpio_config_t g5 = { .pin_bit_mask = 1ULL << 5, .mode = GPIO_MODE_OUTPUT_OD, .pull_up_en = GPIO_PULLUP_ENABLE };
+    gpio_config(&g5);
+    gpio_set_level(5, 0);
+    vTaskDelay(pdMS_TO_TICKS(20));
+    gpio_set_level(5, 1);
+    gpio_reset_pin(5);
+    vTaskDelay(pdMS_TO_TICKS(150));
+}
+#endif
 
 static const panel_t *detect_panel(esp_lcd_panel_io_handle_t io)
 {
@@ -166,13 +190,19 @@ static const panel_t *detect_panel(esp_lcd_panel_io_handle_t io)
     /* After a software restart the running panel keeps answering even with its reset held low, so
      * only a power-on detects; other resets reuse the answer kept in RTC memory */
     static RTC_NOINIT_ATTR uint32_t s_detected;
-    if (esp_reset_reason() != ESP_RST_POWERON && (s_detected & ~1u) == 0x9165A5A0u) {
-        const panel_t *pn = (s_detected & 1) ? &k_panel_new : &k_panel_v1;
+    static const panel_t *const kinds[3] = { &k_panel_v1, &k_panel_new, &k_panel_v1_g5 };
+    if (esp_reset_reason() != ESP_RST_POWERON && (s_detected & ~3u) == 0x9165A5A0u && (s_detected & 3) < 3) {
+        const panel_t *pn = kinds[s_detected & 3];
+        if (pn == &k_panel_v1_g5) {
+            gpio_reset_pin(BOARD_LCD_RST_GPIO_V1);
+            reset_gpio5();
+        }
         gpio_reset_pin(pn == &k_panel_new ? BOARD_LCD_RST_GPIO_V1 : BOARD_LCD_RST_GPIO_NEW);
         return pn;
     }
     uint8_t id[3];
     const panel_t *pn = &k_panel_v1;
+    const bool cold = esp_reset_reason() == ESP_RST_POWERON;
     if (esp_lcd_panel_io_rx_param(io, 0x04, id, 3) != ESP_OK) {
         ESP_LOGW(TAG, "panel does not answer: V1 settings");
     } else {
@@ -180,11 +210,27 @@ static const panel_t *detect_panel(esp_lcd_panel_io_handle_t io)
         vTaskDelay(pdMS_TO_TICKS(20));
         esp_log_level_set("lcd.dsi", ESP_LOG_NONE);     /* the timeout is the answer here */
         if (esp_lcd_panel_io_rx_param(io, 0x04, id, 3) != ESP_OK) pn = &k_panel_new;
-        esp_log_level_set("lcd.dsi", ESP_LOG_INFO);
         gpio_set_level(BOARD_LCD_RST_GPIO_NEW, 1);
+        if (pn == &k_panel_v1 && cold) {                /* does GPIO 27 reset it? (a running panel always answers) */
+            gpio_set_level(BOARD_LCD_RST_GPIO_V1, 0);
+            vTaskDelay(pdMS_TO_TICKS(20));
+            if (esp_lcd_panel_io_rx_param(io, 0x04, id, 3) == ESP_OK) pn = &k_panel_v1_g5;
+            gpio_set_level(BOARD_LCD_RST_GPIO_V1, 1);
+            vTaskDelay(pdMS_TO_TICKS(120));
+        }
+        esp_log_level_set("lcd.dsi", ESP_LOG_INFO);
+    }
+    if (pn == &k_panel_v1_g5) {
+        gpio_reset_pin(BOARD_LCD_RST_GPIO_V1);
+        reset_gpio5();
+    } else if (pn == &k_panel_v1 && !cold) {
+        /* A restart with nothing saved (first start after flashing): GPIO 27 or 5 can't be told apart now,
+         * so reset on both (the driver pulses 27) and decide at the next power-on */
+        reset_gpio5();
     }
     gpio_reset_pin(pn == &k_panel_new ? BOARD_LCD_RST_GPIO_V1 : BOARD_LCD_RST_GPIO_NEW);   /* not ours */
-    s_detected = 0x9165A5A0u | (pn == &k_panel_new);
+    s_detected = (pn == &k_panel_v1 && !cold) ? 0
+               : 0x9165A5A0u | (pn == &k_panel_new ? 1 : pn == &k_panel_v1_g5 ? 2 : 0);
     return pn;
 #endif
 }
