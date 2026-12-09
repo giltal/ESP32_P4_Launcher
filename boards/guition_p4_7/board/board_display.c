@@ -177,15 +177,34 @@ static const panel_t *detect_panel(esp_lcd_panel_io_handle_t io)
     /* TEST 119b: report what detection sees, then use V1 regardless; GPIO 5 pulsed as panel reset (ESPHome) */
     {
         esp_err_t a = esp_lcd_panel_io_rx_param(io, 0x04, id, 3);
-        ESP_LOGW(TAG, "TEST119b: ID read with both resets high: %s %02X %02X %02X", esp_err_to_name(a), id[0], id[1], id[2]);
+        ESP_LOGW(TAG, "TEST119f: ID read with both resets high: %s %02X %02X %02X", esp_err_to_name(a), id[0], id[1], id[2]);
         gpio_set_level(BOARD_LCD_RST_GPIO_NEW, 0);
         vTaskDelay(pdMS_TO_TICKS(20));
         esp_log_level_set("lcd.dsi", ESP_LOG_NONE);
         esp_err_t b = esp_lcd_panel_io_rx_param(io, 0x04, id, 3);
         esp_log_level_set("lcd.dsi", ESP_LOG_INFO);
         gpio_set_level(BOARD_LCD_RST_GPIO_NEW, 1);
-        ESP_LOGW(TAG, "TEST119b: ID read with GPIO 0 low: %s -> normal detection would pick %s", esp_err_to_name(b),
+        ESP_LOGW(TAG, "TEST119f: ID read with GPIO 0 low: %s -> normal detection would pick %s", esp_err_to_name(b),
                  a != ESP_OK ? "V1 (no answer)" : b != ESP_OK ? "new" : "V1");
+        /* TEST 119f: does holding GPIO 27, then GPIO 5 (open drain, low only), silence the panel? */
+        esp_log_level_set("lcd.dsi", ESP_LOG_NONE);
+        gpio_set_level(BOARD_LCD_RST_GPIO_V1, 0);
+        vTaskDelay(pdMS_TO_TICKS(20));
+        esp_err_t c = esp_lcd_panel_io_rx_param(io, 0x04, id, 3);
+        gpio_set_level(BOARD_LCD_RST_GPIO_V1, 1);
+        vTaskDelay(pdMS_TO_TICKS(120));
+        gpio_set_level(5, 1);
+        gpio_config_t p5 = { .pin_bit_mask = 1ULL << 5, .mode = GPIO_MODE_OUTPUT_OD, .pull_up_en = GPIO_PULLUP_ENABLE };
+        gpio_config(&p5);
+        gpio_set_level(5, 0);
+        vTaskDelay(pdMS_TO_TICKS(20));
+        esp_err_t d = esp_lcd_panel_io_rx_param(io, 0x04, id, 3);
+        gpio_set_level(5, 1);
+        gpio_reset_pin(5);
+        vTaskDelay(pdMS_TO_TICKS(120));
+        esp_log_level_set("lcd.dsi", ESP_LOG_INFO);
+        ESP_LOGW(TAG, "TEST119f: reset reason %d; ID read with GPIO 27 low: %s; with GPIO 5 low: %s",
+                 (int)esp_reset_reason(), esp_err_to_name(c), esp_err_to_name(d));
         gpio_reset_pin(BOARD_LCD_RST_GPIO_NEW);
         /* GPIO 5 is only a guess (ESPHome's config for this board): open drain, low for 20 ms, then given
          * back as an input. It never drives the pin high, so nothing else on it can be shorted to 3.3 V */
@@ -197,7 +216,7 @@ static const panel_t *detect_panel(esp_lcd_panel_io_handle_t io)
         gpio_set_level(5, 1);
         gpio_reset_pin(5);                                     /* input again (with its default pull-up) */
         vTaskDelay(pdMS_TO_TICKS(150));
-        ESP_LOGW(TAG, "TEST119b: GPIO 5 reset pulsed; using V1 settings");
+        ESP_LOGW(TAG, "TEST119f: GPIO 5 reset pulsed; using V1 settings");
         s_detected = 0x9165A5A0u;
         return &k_panel_v1;
     }
