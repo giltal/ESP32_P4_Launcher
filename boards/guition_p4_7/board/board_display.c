@@ -79,6 +79,7 @@ static const jd9165_lcd_init_cmd_t s_init_v1[] = {
     CMD(0x30, 0x0A), CMD(0x02, 0x4F), CMD(0x0B, 0x40), CMD(0x12, 0x3E), CMD(0x13, 0x78), CMD(0x30, 0x0D),
     CMD(0x0D, 0x04), CMD(0x10, 0x0C), CMD(0x11, 0x0C), CMD(0x12, 0x0C), CMD(0x13, 0x0C), CMD(0x30, 0x00),
     CMD(0x3A, 0x55),        /* COLMOD 16-bit, as ESPHome sends: some V1 panels show vertical streaks without it (#119) */
+    CMD_DELAY(0x20, 0),     /* TEST 119b: INVOFF, as ESPHome sends */
     CMD_DELAY(0x11, 120),   /* SLPOUT */
     CMD_DELAY(0x29, 20),    /* DISPON */
 };
@@ -166,13 +167,40 @@ static const panel_t *detect_panel(esp_lcd_panel_io_handle_t io)
     /* After a software restart the running panel keeps answering even with its reset held low, so
      * only a power-on detects; other resets reuse the answer kept in RTC memory */
     static RTC_NOINIT_ATTR uint32_t s_detected;
-    if (esp_reset_reason() != ESP_RST_POWERON && (s_detected & ~1u) == 0x9165A5A0u) {
+    if (0 && esp_reset_reason() != ESP_RST_POWERON && (s_detected & ~1u) == 0x9165A5A0u) {   /* TEST 119b: always */
         const panel_t *pn = (s_detected & 1) ? &k_panel_new : &k_panel_v1;
         gpio_reset_pin(pn == &k_panel_new ? BOARD_LCD_RST_GPIO_V1 : BOARD_LCD_RST_GPIO_NEW);
         return pn;
     }
-    uint8_t id[3];
+    uint8_t id[3] = { 0 };
     const panel_t *pn = &k_panel_v1;
+    /* TEST 119b: report what detection sees, then use V1 regardless; GPIO 5 pulsed as panel reset (ESPHome) */
+    {
+        esp_err_t a = esp_lcd_panel_io_rx_param(io, 0x04, id, 3);
+        ESP_LOGW(TAG, "TEST119b: ID read with both resets high: %s %02X %02X %02X", esp_err_to_name(a), id[0], id[1], id[2]);
+        gpio_set_level(BOARD_LCD_RST_GPIO_NEW, 0);
+        vTaskDelay(pdMS_TO_TICKS(20));
+        esp_log_level_set("lcd.dsi", ESP_LOG_NONE);
+        esp_err_t b = esp_lcd_panel_io_rx_param(io, 0x04, id, 3);
+        esp_log_level_set("lcd.dsi", ESP_LOG_INFO);
+        gpio_set_level(BOARD_LCD_RST_GPIO_NEW, 1);
+        ESP_LOGW(TAG, "TEST119b: ID read with GPIO 0 low: %s -> normal detection would pick %s", esp_err_to_name(b),
+                 a != ESP_OK ? "V1 (no answer)" : b != ESP_OK ? "new" : "V1");
+        gpio_reset_pin(BOARD_LCD_RST_GPIO_NEW);
+        /* GPIO 5 is only a guess (ESPHome's config for this board): open drain, low for 20 ms, then given
+         * back as an input. It never drives the pin high, so nothing else on it can be shorted to 3.3 V */
+        gpio_set_level(5, 1);                                  /* released before it becomes an output */
+        gpio_config_t g5 = { .pin_bit_mask = 1ULL << 5, .mode = GPIO_MODE_OUTPUT_OD, .pull_up_en = GPIO_PULLUP_ENABLE };
+        gpio_config(&g5);
+        gpio_set_level(5, 0);
+        vTaskDelay(pdMS_TO_TICKS(20));
+        gpio_set_level(5, 1);
+        gpio_reset_pin(5);                                     /* input again (with its default pull-up) */
+        vTaskDelay(pdMS_TO_TICKS(150));
+        ESP_LOGW(TAG, "TEST119b: GPIO 5 reset pulsed; using V1 settings");
+        s_detected = 0x9165A5A0u;
+        return &k_panel_v1;
+    }
     if (esp_lcd_panel_io_rx_param(io, 0x04, id, 3) != ESP_OK) {
         ESP_LOGW(TAG, "panel does not answer: V1 settings");
     } else {
