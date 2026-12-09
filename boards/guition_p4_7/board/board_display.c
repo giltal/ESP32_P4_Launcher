@@ -146,7 +146,7 @@ static void backlight_init(void)
 /*
  * Which panel: all are JD9165s and read the same (zero) IDs, but they reset on different pins: the V1 panel
  * on GPIO 27, the 2026 "New Panel" on GPIO 0, and the V1 panel of some 2025 JC1060P470C_I boards (#119) on
- * GPIO 5 (without that reset its picture is ghosted). detect_panel holds GPIO 27, then GPIO 5, low and sees
+ * GPIO 5 (without that reset its picture is ghosted). detect_panel holds GPIO 5, then GPIO 27, low and sees
  * whether the panel stops answering. A v1.x-chip board can have any of them; the v3.x-chip boards
  * (BOARD_CHIP_V3) all have the new one.
  */
@@ -192,7 +192,7 @@ static const panel_t *detect_panel(esp_lcd_panel_io_handle_t io)
     static RTC_NOINIT_ATTR uint32_t s_detected;
     /* Saved answer = PANEL_SAVED | kind. Launchers up to 0.43 saved 0x9165A5A0 | (new panel), without the GPIO 5
      * kind and probing GPIO 0, which #119's board answers wrongly: a new marker, so their answers are never reused */
-#define PANEL_SAVED 0x9166B5A0u
+#define PANEL_SAVED 0x9167C5A0u   /* new value whenever the probes change: an older answer may be wrong */
     static const panel_t *const kinds[3] = { &k_panel_v1, &k_panel_new, &k_panel_v1_g5 };
     if (esp_reset_reason() != ESP_RST_POWERON && (s_detected & ~3u) == PANEL_SAVED && (s_detected & 3) < 3) {
         const panel_t *pn = kinds[s_detected & 3];
@@ -200,8 +200,8 @@ static const panel_t *detect_panel(esp_lcd_panel_io_handle_t io)
         gpio_reset_pin(pn == &k_panel_new ? BOARD_LCD_RST_GPIO_V1 : BOARD_LCD_RST_GPIO_NEW);
         return pn;
     }
-    /* Which reset pin silences it (Read Display ID times out while it's held low)? GPIO 27 = V1 panel,
-     * GPIO 5 (open drain, low only) = V1 panel of #119's board, neither = 2026 panel. Holding GPIO 0 low is no
+    /* Which reset pin silences it (Read Display ID times out while it's held low)? GPIO 5 (open drain, low
+     * only) = V1 panel of #119's board, GPIO 27 = V1 panel, neither = 2026 panel. Holding GPIO 0 low is no
      * test: it silences #119's V1 panel too, and a running 2026 panel keeps answering with it */
     uint8_t id[3];
     const panel_t *pn = &k_panel_v1;
@@ -213,26 +213,27 @@ static const panel_t *detect_panel(esp_lcd_panel_io_handle_t io)
         return pn;
     }
     esp_log_level_set("lcd.dsi", ESP_LOG_NONE);         /* the timeouts are the answers here */
-    gpio_set_level(BOARD_LCD_RST_GPIO_V1, 0);
+    /* GPIO 5 first: on #119's board holding GPIO 27 low may silence the panel too (test-119g failed there) */
+    gpio_set_level(5, 1);
+    gpio_config_t g5 = { .pin_bit_mask = 1ULL << 5, .mode = GPIO_MODE_OUTPUT_OD, .pull_up_en = GPIO_PULLUP_ENABLE };
+    gpio_config(&g5);
+    gpio_set_level(5, 0);
     vTaskDelay(pdMS_TO_TICKS(20));
-    const bool by27 = esp_lcd_panel_io_rx_param(io, 0x04, id, 3) != ESP_OK;
-    gpio_set_level(BOARD_LCD_RST_GPIO_V1, 1);
-    bool by5 = false;
-    if (!by27) {
+    const bool by5 = esp_lcd_panel_io_rx_param(io, 0x04, id, 3) != ESP_OK;
+    gpio_set_level(5, 1);
+    gpio_reset_pin(5);
+    bool by27 = false;
+    if (!by5) {
         vTaskDelay(pdMS_TO_TICKS(120));
-        gpio_set_level(5, 1);
-        gpio_config_t g5 = { .pin_bit_mask = 1ULL << 5, .mode = GPIO_MODE_OUTPUT_OD, .pull_up_en = GPIO_PULLUP_ENABLE };
-        gpio_config(&g5);
-        gpio_set_level(5, 0);
+        gpio_set_level(BOARD_LCD_RST_GPIO_V1, 0);
         vTaskDelay(pdMS_TO_TICKS(20));
-        by5 = esp_lcd_panel_io_rx_param(io, 0x04, id, 3) != ESP_OK;
-        gpio_set_level(5, 1);
-        gpio_reset_pin(5);
+        by27 = esp_lcd_panel_io_rx_param(io, 0x04, id, 3) != ESP_OK;
+        gpio_set_level(BOARD_LCD_RST_GPIO_V1, 1);
     }
     esp_log_level_set("lcd.dsi", ESP_LOG_INFO);
-    pn = by27 ? &k_panel_v1 : by5 ? &k_panel_v1_g5 : &k_panel_new;
-    ESP_LOGI(TAG, "panel: %s (GPIO 27 %s, GPIO 5 %s)", pn->name, by27 ? "resets it" : "doesn't",
-             by27 ? "not tried" : by5 ? "resets it" : "doesn't");
+    pn = by5 ? &k_panel_v1_g5 : by27 ? &k_panel_v1 : &k_panel_new;
+    ESP_LOGI(TAG, "panel: %s (GPIO 5 %s, GPIO 27 %s)", pn->name, by5 ? "resets it" : "doesn't",
+             by5 ? "not tried" : by27 ? "resets it" : "doesn't");
     if (pn == &k_panel_v1_g5) reset_gpio5();
     else vTaskDelay(pdMS_TO_TICKS(120));
     gpio_reset_pin(pn == &k_panel_new ? BOARD_LCD_RST_GPIO_V1 : BOARD_LCD_RST_GPIO_NEW);   /* not ours */
