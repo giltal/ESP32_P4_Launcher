@@ -97,9 +97,9 @@ static const panel_t k_panel_v1 __attribute__((unused)) = {   /* v3 builds: neve
     54, 20, 160, 160, 10, 23, 12,     /* hsync pulse 20, as ESPHome configs for this board use (#119) */
 };
 /* The V1 panel on boards that reset it on GPIO 5, not 27 (#119: a JC1060P470C_I from 2025, date code 2537):
- * detect_panel pulses GPIO 5 itself (open drain), the driver gets no reset pin and sends SWRESET */
+ * detect_panel pulses GPIO 5 itself (open drain); the driver still pulses GPIO 27 (unused there), as test-119b did */
 static const panel_t k_panel_v1_g5 __attribute__((unused)) = {
-    "V1, GPIO 5 reset", s_init_v1, sizeof(s_init_v1) / sizeof(s_init_v1[0]), -1,
+    "V1, GPIO 5 reset", s_init_v1, sizeof(s_init_v1) / sizeof(s_init_v1[0]), BOARD_LCD_RST_GPIO_V1,
     54, 20, 160, 160, 10, 23, 12,
 };
 static const panel_t k_panel_new = {
@@ -190,21 +190,24 @@ static const panel_t *detect_panel(esp_lcd_panel_io_handle_t io)
     /* After a software restart the running panel keeps answering even with its reset held low, so
      * only a power-on detects; other resets reuse the answer kept in RTC memory */
     static RTC_NOINIT_ATTR uint32_t s_detected;
+    /* Saved answer = PANEL_SAVED | kind. Launchers up to 0.43 saved 0x9165A5A0 | (new panel), without the GPIO 5
+     * kind: a new marker, so an update on a GPIO 5 board doesn't trust their "V1" (#119); their "new" still counts */
+#define PANEL_SAVED 0x9166B5A0u
     static const panel_t *const kinds[3] = { &k_panel_v1, &k_panel_new, &k_panel_v1_g5 };
-    if (esp_reset_reason() != ESP_RST_POWERON && (s_detected & ~3u) == 0x9165A5A0u && (s_detected & 3) < 3) {
+    if (s_detected == 0x9165A5A1u) s_detected = PANEL_SAVED | 1;   /* 0.43's "new panel" still holds */
+    if (esp_reset_reason() != ESP_RST_POWERON && (s_detected & ~3u) == PANEL_SAVED && (s_detected & 3) < 3) {
         const panel_t *pn = kinds[s_detected & 3];
-        if (pn == &k_panel_v1_g5) {
-            gpio_reset_pin(BOARD_LCD_RST_GPIO_V1);
-            reset_gpio5();
-        }
+        if (pn == &k_panel_v1_g5) reset_gpio5();
         gpio_reset_pin(pn == &k_panel_new ? BOARD_LCD_RST_GPIO_V1 : BOARD_LCD_RST_GPIO_NEW);
         return pn;
     }
     uint8_t id[3];
     const panel_t *pn = &k_panel_v1;
-    const bool cold = esp_reset_reason() == ESP_RST_POWERON;
+    bool sure = esp_reset_reason() == ESP_RST_POWERON;   /* a running panel answers with any reset held */
+    const bool cold = sure;
     if (esp_lcd_panel_io_rx_param(io, 0x04, id, 3) != ESP_OK) {
         ESP_LOGW(TAG, "panel does not answer: V1 settings");
+        sure = false;
     } else {
         gpio_set_level(BOARD_LCD_RST_GPIO_NEW, 0);
         vTaskDelay(pdMS_TO_TICKS(20));
@@ -220,17 +223,17 @@ static const panel_t *detect_panel(esp_lcd_panel_io_handle_t io)
         }
         esp_log_level_set("lcd.dsi", ESP_LOG_INFO);
     }
+    ESP_LOGI(TAG, "panel: %s (%s)", pn->name, sure || pn != &k_panel_v1 ? "checked" : "not sure: reset on GPIO 27 and 5");
     if (pn == &k_panel_v1_g5) {
-        gpio_reset_pin(BOARD_LCD_RST_GPIO_V1);
         reset_gpio5();
-    } else if (pn == &k_panel_v1 && !cold) {
-        /* A restart with nothing saved (first start after flashing): GPIO 27 or 5 can't be told apart now,
-         * so reset on both (the driver pulses 27) and decide at the next power-on */
+    } else if (pn == &k_panel_v1 && !sure) {
+        /* A restart with nothing saved (first start after flashing) or no answer: GPIO 27 or 5 can't be told
+         * apart now, so reset on both (the driver pulses 27) and decide at the next power-on */
         reset_gpio5();
     }
     gpio_reset_pin(pn == &k_panel_new ? BOARD_LCD_RST_GPIO_V1 : BOARD_LCD_RST_GPIO_NEW);   /* not ours */
-    s_detected = (pn == &k_panel_v1 && !cold) ? 0
-               : 0x9165A5A0u | (pn == &k_panel_new ? 1 : pn == &k_panel_v1_g5 ? 2 : 0);
+    s_detected = (pn == &k_panel_v1 && !sure) ? 0
+               : PANEL_SAVED | (pn == &k_panel_new ? 1 : pn == &k_panel_v1_g5 ? 2 : 0);
     return pn;
 #endif
 }
