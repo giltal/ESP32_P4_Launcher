@@ -2934,7 +2934,7 @@ static bool c6_offer(void)
 /* The release's C6 firmware, when it is another version than the chip runs and fits this launcher */
 static bool c6_online_wanted(void)
 {
-    const char *v = lx_update_online_c6_version(), *host = lx_c6_host_version();
+    const char *v = lx_update_online_c6_version(), *host = lx_c6_fw_version();
     int a, b, c, d;
     return v[0] && lx_c6_update_supported() && strcmp(v, lx_c6_version()) != 0 &&
            sscanf(v, "%d.%d", &a, &b) == 2 && sscanf(host, "%d.%d", &c, &d) == 2 && a == c && b == d;

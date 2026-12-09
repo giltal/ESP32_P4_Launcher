@@ -106,9 +106,9 @@ def main():
             "sha256": hashlib.sha256(data).hexdigest(),
         }
         # Wi-Fi chip firmware matching this board's esp_hosted (tools/build_c6_fw.py), offered by Settings > Update
-        hosted = re.search(r'espressif/esp_hosted:\s*"?([0-9.]+)',
-                           open(os.path.join(ROOT, "boards", board, "board", "idf_component.yml")).read())
-        c6_ver = build_c6_fw.c6_version(hosted.group(1)) if hosted else ""
+        # (a 3.x launcher keeps the 2.12 C6 firmware: build_c6_fw.c6_hosted_version)
+        hosted = build_c6_fw.c6_hosted_version(board)
+        c6_ver = build_c6_fw.c6_version(hosted) if hosted else ""
         c6 = os.path.join(ROOT, "build", "c6_fw", f"c6_{c6_ver}.bin") if hosted else ""
         # build_c6_fw.py builds the SDIO image; a board wired over SPI would lose its Wi-Fi chip to it
         spi = "CONFIG_ESP_HOSTED_SPI_HOST_INTERFACE=y" in open(
@@ -127,7 +127,7 @@ def main():
                 "size": len(c6_data),
                 "sha256": hashlib.sha256(c6_data).hexdigest(),
             }
-        elif hosted and hosted.group(1).startswith("2."):
+        elif hosted and hosted.startswith("2."):
             print(f"note: {board}: no {os.path.relpath(c6, ROOT)} (python tools/build_c6_fw.py --board {board})")
     if not boards:
         raise SystemExit("no board image built at this version")

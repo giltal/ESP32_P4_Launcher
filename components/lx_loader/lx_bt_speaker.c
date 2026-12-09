@@ -22,7 +22,7 @@
 #include "sdkconfig.h"
 #include "esp_attr.h"     /* EXT_RAM_BSS_ATTR */
 
-#if CONFIG_BT_BLUEDROID_ENABLED && CONFIG_ESP_HOSTED_ENABLE_BT_BLUEDROID
+#if LX_BT_BLUEDROID
 
 #include <stdio.h>
 #include <string.h>

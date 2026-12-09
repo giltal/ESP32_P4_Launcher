@@ -25,8 +25,8 @@ boards/<id>/board/        BSP implementation (component "board", pins esp_hosted
                           over restarts): other JD9165 table/timing (Guition's V2 demo: RGB565, 52 MHz) + COLMOD 0x55 (without it faint
                           vertical lines), reset GPIO 0; such boards are the newer JC1060P470C_I_W_Y: speaker amp on GPIO 11, not 20 (board_is_y),
                           C6 SDIO 10 MHz on both 7" images), m5stack_tab5 (720x1280,
-                          power rails on two PI4IOE5V6408 I2C expanders, esp_hosted 2.12.13 (Tab5 preset, C6 reset active high;
-                          runs M5Stack's 1.4.1 C6 firmware too, Settings > Update offers 2.12.13, #48); Wi-Fi transmit power capped at 13 dBm
+                          power rails on two PI4IOE5V6408 I2C expanders, esp_hosted 3.1.0 (branch feature/esp-hosted-3; the C6 keeps
+                          the 2.12.13-lx1 firmware, M5Stack's stock 1.4.1 untested on 3.x, #48); Wi-Fi transmit power capped at 13 dBm
                           (CONFIG_LX_WIFI_MAX_TX_QDBM=52: at 20 dBm the supply dipped while joining = brownout / watchdog resets ~6 s
                           after start and a washed-out panel until a power cycle); INA226 battery + charging (board_power.c,
                           PWR interface); clip-on Tab5 Keyboard at 0x6D on I2C port 0, G0/G1 (board_keyboard.c, BSP_CAP_KEYBOARD);
@@ -140,7 +140,8 @@ components/lx_update/     self-update from /sd/update/launcher.bin + rollback co
                           layout installs, "boards" = old launchers (a bridge <= 3 MB release once images grow: make_release --bridge);
                           lx_appstore = app catalogue for the Store (apps.json on the "apps" release; icons cached in /sd/launcher/store;
                           codec modules: an app's "needs" installs them in /sd/launcher/codecs, a fetch updates the ones there)
-components/lx_net/        Wi-Fi station, NTP, time zone via the ESP32-C6 (esp_hosted 2.12.13 on the Guition boards, Tab5 and waveshare_p4_rpi_dsi, 1.4 on the Waveshare 3.5");
+components/lx_net/        Wi-Fi station, NTP, time zone via the ESP32-C6 (esp_hosted 2.12.13 on the Guition boards and waveshare_p4_rpi_dsi,
+                          3.1.0 on the Tab5 (3.x hosts speak to the 2.12.13-lx1 C6 firmware, LX_C6_FW_VERSION), 1.4 on the Waveshare 3.5");
                           lx_c6 = the C6's firmware: version (DevLink info c6_fw) and update from /sd/update/c6.bin or the release;
                           saved network = /sd/config/wifi.txt (ssid=/password= lines; NVS "net" = pre-0.24, moved to the card at boot)
                           join = all-channel scan, strongest AP of the SSID (mesh/repeaters share one); no address 20 s after joining = rejoin
@@ -245,7 +246,9 @@ tools/perf_bench.py       Benchmark (apps/perf_bench: CoreMark, PSRAM/SRAM bandw
                           apps which, -1 before 0.33). e3d builds its SIMD set twice (e3d_simd_pie.c / _espv.c) and picks
                           one at e3d_create: one .papp for both. perf_bench = engine in C (-DE3D_NO_SIMD), perf_bench_simd
 tools/make_pad_pictures.py  Controller pictures by layout family + button positions -> SDcard/config/pads (Pillow)
-tools/build_c6_fw.py      C6 firmware matching a board's esp_hosted + the launcher's c6_ext/ (ESP-NOW) ->
+tools/fetch_esp_hosted.py esp_hosted 3.x into third_party/espressif__esp_hosted (not in git; run by launcher/CMakeLists.txt): the
+                          component manager can't unpack 3.x on Windows (paths over 260 chars); 3.x boards use it by override_path
+tools/build_c6_fw.py      C6 firmware matching a board's esp_hosted (2.12.13 for a 3.x board) + the launcher's c6_ext/ (ESP-NOW) ->
                           build/c6_fw/c6_<version>-lx<n>.bin (make_release adds it); install by hand: papp_dev put it to
                           /sd/update/<file>, then `papp_dev.py c6 update /sd/update/<file>` (board restarts; `c6` = status)
 tools/make_release.py     Release files: launcher.bin per board (Settings → Update) + launcher_<id>_full.bin (first install at 0x0,
@@ -279,6 +282,10 @@ tests/board/smoke.py      Board regression: relocation test, test apps, crash re
   /dev/ttyACM0 = CH343 UART console and flashing, /dev/ttyACM1 = USB-Serial-JTAG (DevLink). Open the console without
   changing DTR/RTS (that resets the board); USB host works on the lower USB-A port only (no hub TT in IDF).
   `managed_components/` is shared and esp_hosted differs per board: after building another board, add `reconfigure`.
+  esp_hosted's options live in each board's sdkconfig.board: 2.x and 3.x names differ (3.x: ESP_HOSTED_HOST_*, docs in
+  the package's docs/migration.md) and an unknown name is only a configure warning, so code never tests esp_hosted's own
+  names for features: Bluetooth = LX_BT_BLUEDROID / LX_BT_NIMBLE (components/lx_loader/CMakeLists.txt). A 3.x board needs
+  CONFIG_EH_HOST_PORT_DMA_PREFER_SPIRAM (else ~60 KB more internal RAM: SDIO receive staging).
   launcher/CMakeLists.txt turns off the component manager's new-version check (newer esp_hosted releases broke configure).
   Every managed component is pinned to an exact version in the idf_component.yml files (dependencies.lock is not in git,
   it differs per board): a self-built launcher matches the release. Other ESP-IDF versions get a configure warning. 5.5.6 since launcher 0.25.3 (v3.x chips need >= 5.5.5).
@@ -325,7 +332,8 @@ Input without touching the board: `input state [--watch 10]`, `input pad A+START
   reset logs at the next boot which start-up step the last boot was in and how many ms after its start (RTC breadcrumbs, main.c).
 - Before the scheduler starts, a v1.x chip has only the internal RAM below 0x4ff3afc0 left after the static data (the rest
   holds the start-up stacks): constructors (esp_hosted's) and FreeRTOS's timer/idle tasks must fit there. esp_hosted's
-  62 KB buffer pools are in PSRAM for that (CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM); without it 0.39.0 stopped at boot on
+  62 KB buffer pools are in PSRAM for that (2.x: CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM in each board's sdkconfig.board;
+  3.x: CONFIG_EH_HOST_PORT_DMA_PREFER_SPIRAM); without it 0.39.0 stopped at boot on
   the 7" v1.x (assert in vApplicationGetTimerTaskMemory). More static internal RAM (IRAM code, .bss) eats this margin.
 - After temporarily editing and restoring a source file, touch it: an old timestamp keeps the stale object.
 - `ESP_SYSTEM_PMP_IDRAM_SPLIT` stays off (FAST region needs executable heap SRAM). After copying an
