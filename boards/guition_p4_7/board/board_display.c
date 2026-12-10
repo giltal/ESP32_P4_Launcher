@@ -144,6 +144,7 @@ static void backlight_init(void)
  * v3.x-chip boards (BOARD_CHIP_V3) all have the new one.
  */
 static bool s_is_y;
+static bool s_gpio0_quiet;     /* TEST 119i */
 
 bool board_is_y(void)
 {
@@ -182,6 +183,7 @@ static const panel_t *detect_panel(esp_lcd_panel_io_handle_t io)
         vTaskDelay(pdMS_TO_TICKS(20));
         esp_log_level_set("lcd.dsi", ESP_LOG_NONE);
         esp_err_t b = esp_lcd_panel_io_rx_param(io, 0x04, id, 3);
+        s_gpio0_quiet = b != ESP_OK;    /* TEST 119i: the Y board (amp GPIO 11, mic 48) even with the V1 table */
         esp_log_level_set("lcd.dsi", ESP_LOG_INFO);
         gpio_set_level(BOARD_LCD_RST_GPIO_NEW, 1);
         ESP_LOGW(TAG, "TEST119f: ID read with GPIO 0 low: %s -> normal detection would pick %s", esp_err_to_name(b),
@@ -256,7 +258,7 @@ esp_err_t bsp_display_init(void)
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_dbi(bus, &dbi_cfg, &io), TAG, "DBI io");
 
     const panel_t *pn = detect_panel(io);
-    s_is_y = pn == &k_panel_new;
+    s_is_y = pn == &k_panel_new || s_gpio0_quiet;
     esp_lcd_dpi_panel_config_t dpi_cfg = {
         .dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_DEFAULT,
         .dpi_clock_freq_mhz = pn->pclk_mhz,
