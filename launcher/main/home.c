@@ -1916,13 +1916,15 @@ static void refresh_info(void)
     if (bits && card) snprintf(bus, sizeof(bus), "  (%d-bit%s)", bits, ff_sdmmc_bus_fell_back() ? ", 4-bit failed" : "");
     if (card) snprintf(sdl, sizeof(sdl), "%.1f GB free of %.1f GB", free_b / 1e9, total / 1e9);
     else snprintf(sdl, sizeof(sdl), "not mounted");
+    char touch[56] = "", t[40];        /* the touch controller's own resolution tells panel batches apart */
+    if (bsp_touch_describe(t, sizeof(t))) snprintf(touch, sizeof(touch), ",  touch %s", t);
     snprintf(buf, sizeof(buf),
-             "Board         %s\n"
+             "Board         %s%s\n"
              "Launcher      v%s   (app ABI %s, ESP-IDF %s)\n"
              "Memory        %u KB internal free,  %u KB PSRAM free\n"
              "SD card       %s,  %d apps%s%s\n"
              "Input         %s",
-             b->name, LX_LAUNCHER_VERSION, LX_ABI_STRING, esp_get_idf_version(),
+             b->name, touch, LX_LAUNCHER_VERSION, LX_ABI_STRING, esp_get_idf_version(),
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024),
              sdl, s_ninstalled, bus, batt, "");
