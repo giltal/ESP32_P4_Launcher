@@ -141,8 +141,8 @@ components/lx_update/     self-update from /sd/update/launcher.bin + rollback co
                           lx_appstore = app catalogue for the Store (apps.json on the "apps" release; icons cached in /sd/launcher/store;
                           codec modules: an app's "needs" installs them in /sd/launcher/codecs, a fetch updates the ones there)
 components/lx_net/        Wi-Fi station, NTP, time zone via the ESP32-C6 (esp_hosted 3.1.0 on the Guition boards and the Tab5 (branch
-                          feature/esp-hosted-3; 3.x hosts speak to the 2.12.13-lx1 C6 firmware, LX_C6_FW_VERSION), 2.12.13 on the Elecrow
-                          (SPI) and waveshare_p4_rpi_dsi, 1.4 on the Waveshare 3.5"); a C6 update takes ~3.5 min at the 7"'s 10 MHz SDIO;
+                          feature/esp-hosted-3; 3.x hosts speak to the 2.12.13-lx1 C6 firmware, LX_C6_FW_VERSION; the Elecrow (SPI) and the
+                          Waveshare 3.5" too, on test images, their C6 keeps its own 2.x SPI / 1.4 firmware), 2.12.13 on waveshare_p4_rpi_dsi); a C6 update takes ~3.5 min at the 7"'s 10 MHz SDIO;
                           lx_c6 = the C6's firmware: version (DevLink info c6_fw) and update from /sd/update/c6.bin or the release;
                           saved network = /sd/config/wifi.txt (ssid=/password= lines; NVS "net" = pre-0.24, moved to the card at boot)
                           join = all-channel scan, strongest AP of the SSID (mesh/repeaters share one); no address 20 s after joining = rejoin

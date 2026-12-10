@@ -111,8 +111,9 @@ def main():
         c6_ver = build_c6_fw.c6_version(hosted) if hosted else ""
         c6 = os.path.join(ROOT, "build", "c6_fw", f"c6_{c6_ver}.bin") if hosted else ""
         # build_c6_fw.py builds the SDIO image; a board wired over SPI would lose its Wi-Fi chip to it
-        spi = "CONFIG_ESP_HOSTED_SPI_HOST_INTERFACE=y" in open(
-            os.path.join(ROOT, "boards", board, "sdkconfig.board")).read()
+        cfg = open(os.path.join(ROOT, "boards", board, "sdkconfig.board")).read()
+        spi = ("CONFIG_ESP_HOSTED_SPI_HOST_INTERFACE=y" in cfg               # esp_hosted 2.x name
+               or "CONFIG_ESP_HOSTED_HOST_TRANSPORT_BUS_SPI=y" in cfg)       # 3.x
         if spi:
             print(f"note: {board}: C6 over SPI, no C6 firmware in the release for it")
         elif c6 and os.path.isfile(c6):

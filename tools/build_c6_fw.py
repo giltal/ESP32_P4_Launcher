@@ -3,7 +3,7 @@
 Builds the ESP32-C6 Wi-Fi chip firmware (esp_hosted "network_adapter") that matches a board's launcher,
 from the esp_hosted copy the launcher build downloaded, so both sides run the same version.
 
-    python tools/build_c6_fw.py [--board elecrow_p4_aio]      (in the ESP-IDF environment: tools/idf_env.ps1)
+    python tools/build_c6_fw.py [--board waveshare_p4_rpi_dsi]      (in the ESP-IDF environment: tools/idf_env.ps1)
 
 The launcher's own extension goes in: c6_ext/ (ESP-NOW for apps, the ESPN interface), so the image's
 version is the esp_hosted version + "-lx<n>" (n = LXEN_EXT_VERSION, components/lx_net/include/lx_espnow_proto.h).
@@ -91,7 +91,7 @@ def c6_hosted_version(board):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--board", default="elecrow_p4_aio")   # pins 2.12.13 (the 3.x boards keep that C6 firmware)
+    ap.add_argument("--board", default="waveshare_p4_rpi_dsi")   # retired, still pins 2.12.13 (the 3.x boards keep that C6 firmware)
     args = ap.parse_args()
     want = c6_hosted_version(args.board)
     if not want:
@@ -102,7 +102,7 @@ def main():
     if have != want:
         if want != pinned_version(args.board):      # a 3.x board: its C6 firmware is built from a 2.x copy
             raise SystemExit(f"{args.board} installs the C6 firmware on esp_hosted {want}; launcher/managed_components "
-                             f"has {have}: configure a board that pins {want} first (e.g. elecrow_p4_aio) and use --board with it")
+                             f"has {have}: configure a board that pins {want} first (e.g. waveshare_p4_rpi_dsi) and use --board with it")
         raise SystemExit(f"launcher/managed_components has esp_hosted {have}, {args.board} pins {want}: "
                          f"configure that board first (idf.py -B build_{args.board} -DLX_BOARD={args.board} reconfigure)")
 
