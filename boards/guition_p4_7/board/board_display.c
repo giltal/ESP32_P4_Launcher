@@ -195,7 +195,14 @@ static void dump_panel_regs(esp_lcd_panel_io_handle_t io)
 static const panel_t *detect_panel(esp_lcd_panel_io_handle_t io)
 {
 #ifdef BOARD_CHIP_V3
-    (void)io;
+    {   /* TEST 119j: the dump on v3 boards too (reset pin high and a pause first, as the v1.x path does) */
+        gpio_config_t rc = { .pin_bit_mask = 1ULL << BOARD_LCD_RST_GPIO_NEW, .mode = GPIO_MODE_OUTPUT };
+        gpio_config(&rc);
+        gpio_set_level(BOARD_LCD_RST_GPIO_NEW, 1);
+        vTaskDelay(pdMS_TO_TICKS(150));
+        ESP_LOGW(TAG, "TEST119j: v3 board, reset reason %d", (int)esp_reset_reason());
+        dump_panel_regs(io);
+    }
     return &k_panel_new;
 #else
     /* Both reset pins high, then a pause: the panel needs it before its table, after a warm restart
