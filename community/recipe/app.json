@@ -1,0 +1,8 @@
+{
+  "author": "NonaSuomy / PAX",
+  "version": "0.2.0",
+  "description": "Select a game-data recipe, see required files, and extract supported ZIP, ISO, CUE/BIN and floppy images.",
+  "category": "tools",
+  "license": "MIT",
+  "source": "https://github.com/NonaSuomy/ESP32_P4_Launcher/tree/work/recipe-papp2/community/recipe"
+}
