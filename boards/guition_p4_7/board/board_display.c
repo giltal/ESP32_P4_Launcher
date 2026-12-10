@@ -11,6 +11,8 @@
 
 #include <string.h>
 #include "esp_log.h"
+#include "esp_timer.h"
+#include <stdio.h>
 #include "esp_system.h"
 #include "esp_attr.h"
 #include "esp_check.h"
@@ -151,6 +153,45 @@ bool board_is_y(void)
     return s_is_y;
 }
 
+/* TEST 119j: dump the panel's registers before its init table, to find one that tells the V1 panel and the
+ * 2026 panel apart. Reads only, plus the page selects (0x30) and the unlock (0xF7) every init table sends first;
+ * page 0 is selected again at the end. "--" = no answer. */
+static void dump_panel_regs(esp_lcd_panel_io_handle_t io)
+{
+    static const uint8_t dcs[] = { 0x04, 0x05, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x45, 0x52, 0x54, 0x56,
+                                   0x5F, 0xA1, 0xA8, 0xDA, 0xDB, 0xDC };
+    char line[200];
+    uint8_t v[4];
+    int n = 0;
+    int64_t t0 = esp_timer_get_time();
+    esp_log_level_set("lcd.dsi", ESP_LOG_NONE);
+    for (size_t i = 0; i < sizeof(dcs); i++) {
+        memset(v, 0, sizeof(v));
+        esp_err_t e = esp_lcd_panel_io_rx_param(io, dcs[i], v, 4);
+        if (e == ESP_OK) n += snprintf(line + n, sizeof(line) - n, " %02X=%02X%02X%02X%02X", dcs[i], v[0], v[1], v[2], v[3]);
+        else n += snprintf(line + n, sizeof(line) - n, " %02X=--", dcs[i]);
+        if (n > 150 || i + 1 == sizeof(dcs)) { ESP_LOGW(TAG, "TEST119j: dcs%s", line); n = 0; }
+    }
+    uint8_t unlock[4] = { 0x49, 0x61, 0x02, 0x00 }, pg;
+    pg = 0x00; esp_lcd_panel_io_tx_param(io, 0x30, &pg, 1);
+    esp_lcd_panel_io_tx_param(io, 0xF7, unlock, 4);
+    for (int page = 1; page <= 0x0F; page++) {
+        pg = page; esp_lcd_panel_io_tx_param(io, 0x30, &pg, 1);
+        for (int half = 0; half < 2; half++) {
+            n = 0;
+            for (int r = half * 32; r < half * 32 + 32; r++) {
+                v[0] = 0;
+                if (esp_lcd_panel_io_rx_param(io, r, v, 1) == ESP_OK) n += snprintf(line + n, sizeof(line) - n, " %02X", v[0]);
+                else n += snprintf(line + n, sizeof(line) - n, " --");
+            }
+            ESP_LOGW(TAG, "TEST119j: p%02X r%02X:%s", page, half * 32, line);
+        }
+    }
+    pg = 0x00; esp_lcd_panel_io_tx_param(io, 0x30, &pg, 1);
+    esp_log_level_set("lcd.dsi", ESP_LOG_INFO);
+    ESP_LOGW(TAG, "TEST119j: dump took %d ms", (int)((esp_timer_get_time() - t0) / 1000));
+}
+
 static const panel_t *detect_panel(esp_lcd_panel_io_handle_t io)
 {
 #ifdef BOARD_CHIP_V3
@@ -219,6 +260,7 @@ static const panel_t *detect_panel(esp_lcd_panel_io_handle_t io)
         gpio_reset_pin(5);                                     /* input again (with its default pull-up) */
         vTaskDelay(pdMS_TO_TICKS(150));
         ESP_LOGW(TAG, "TEST119f: GPIO 5 reset pulsed; using V1 settings");
+        dump_panel_regs(io);    /* TEST 119j */
         s_detected = 0x9165A5A0u;
         return &k_panel_v1;
     }
