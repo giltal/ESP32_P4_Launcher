@@ -91,6 +91,9 @@ typedef struct {
 
 esp_err_t bsp_touch_init(void);
 int       bsp_touch_read(bsp_touch_point_t *pts, int max);   /* -> points down, <0 on error */
+/* What the touch controller says about itself, for Settings and DevLink info, e.g. "GT911 800x480, config v99"
+ * (the resolution in its own configuration: it tells panel batches apart). False when there is none. */
+bool      bsp_touch_describe(char *buf, size_t len);
 
 /* ── Audio ─────────────────────────────────────────────────────────────────
  * The codec runs at one fixed rate (bsp_audio_rate()), 16-bit stereo, set up
