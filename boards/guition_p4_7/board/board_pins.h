@@ -47,3 +47,6 @@
 #define BOARD_ETH_RESET     51
 #define BOARD_ETH_CLOCK     50
 #define BOARD_ETH_PHY_ADDR  -1      /* found at start-up */
+
+/* Battery divider 68K / 100K into this ADC2 pin (board_buttons.c) */
+#define BOARD_BATTERY_ADC 53

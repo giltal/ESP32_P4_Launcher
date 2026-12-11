@@ -24,7 +24,8 @@ boards/<id>/board/        BSP implementation (component "board", pins esp_hosted
                           the 2026 "New Panel" (rear label V2; some v1.x boards have it too: guition_p4_7 detects it at a power-on, kept in RTC memory
                           over restarts): other JD9165 table/timing (Guition's V2 demo: RGB565, 52 MHz) + COLMOD 0x55 (without it faint
                           vertical lines), reset GPIO 0; such boards are the newer JC1060P470C_I_W_Y: speaker amp on GPIO 11, not 20 (board_is_y),
-                          C6 SDIO 10 MHz on both 7" images), m5stack_tab5 (720x1280,
+                          C6 SDIO 10 MHz on both 7" images; battery = GPIO 53 via 68K/100K, IP5306 charger with no line to the P4:
+                          without a cell the pin can read like a full one, so shown only with Settings "Battery" on, BSP_CAP_BATTERY_ASK), m5stack_tab5 (720x1280,
                           power rails on two PI4IOE5V6408 I2C expanders, esp_hosted 3.1.0 (branch feature/esp-hosted-3; the C6 keeps
                           the 2.12.13-lx1 firmware, M5Stack's stock 1.4.1 untested on 3.x, #48); Wi-Fi transmit power capped at 13 dBm
                           (CONFIG_LX_WIFI_MAX_TX_QDBM=52: at 20 dBm the supply dipped while joining = brownout / watchdog resets ~6 s

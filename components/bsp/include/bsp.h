@@ -31,6 +31,8 @@ extern "C" {
 #define BSP_CAP_CHARGE    (1u << 10)  /* the board can turn its battery's charging on and off: bsp_set_charge */
 #define BSP_CAP_CAMERA    (1u << 11)  /* a camera may be fitted: bsp_camera_init tells whether it answers */
 #define BSP_CAP_MIC       (1u << 12)  /* a microphone: bsp_audio_in_* */
+#define BSP_CAP_BATTERY_ASK (1u << 13) /* bsp_battery_mv can't tell an empty connector from a full cell: the
+                                         launcher shows the battery only when Settings says one is fitted */
 
 typedef struct {
     const char *id;            /* "guition_p4_43"                       */
