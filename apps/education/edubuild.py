@@ -62,8 +62,9 @@ def lvgl(sources, kw):
 def build(name, sources, **kw):
     app_dir = os.path.dirname(os.path.abspath(inspect.stack()[1].filename))
     out = os.path.join(ROOT, "build", "education", name)
-    common = os.path.join(HERE, "common")                # edu_ui: every education app gets it
-    srcs = [os.path.join(app_dir, s) for s in sources] + [os.path.join(common, "edu_ui.c")]
+    common = os.path.join(HERE, "common")                # edu_ui.h forwarder: every education app gets it
+    ui_src = os.path.join(ROOT, "papp-sdk", "src", "ui", "ui.c")
+    srcs = [os.path.join(app_dir, s) for s in sources] + [ui_src]
     kw["includes"] = list(kw.get("includes", ())) + [common]
     papp_build.build(name, srcs, out_dir=out, **kw)
 
