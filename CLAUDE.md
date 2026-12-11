@@ -248,7 +248,10 @@ tools/perf_bench.py       Benchmark (apps/perf_bench: CoreMark, PSRAM/SRAM bandw
                           one at e3d_create: one .papp for both. perf_bench = engine in C (-DE3D_NO_SIMD), perf_bench_simd
 tools/make_pad_pictures.py  Controller pictures by layout family + button positions -> SDcard/config/pads (Pillow)
 tools/fetch_esp_hosted.py esp_hosted 3.x into third_party/espressif__esp_hosted (not in git; run by launcher/CMakeLists.txt): the
-                          component manager can't unpack 3.x on Windows (paths over 260 chars); 3.x boards use it by override_path
+                          component manager can't unpack 3.x on Windows (paths over 260 chars); 3.x boards use it by override_path;
+                          then applies third_party/esp_hosted_patches/*.patch in name order (0001 = Mallow's Ortho RX V6 options,
+                          all off by default; a patch change = fresh unpack from the cached zip). -DLX_C6_FW_OVERRIDE=3.1.0 = test
+                          launcher that installs a 3.x C6 image (build/c6_fw3/cp, not in git; no ESP-NOW there yet)
 tools/build_c6_fw.py      C6 firmware matching a board's esp_hosted (2.12.13 for a 3.x board) + the launcher's c6_ext/ (ESP-NOW) ->
                           build/c6_fw/c6_<version>-lx<n>.bin (make_release adds it); install by hand: papp_dev put it to
                           /sd/update/<file>, then `papp_dev.py c6 update /sd/update/<file>` (board restarts; `c6` = status)

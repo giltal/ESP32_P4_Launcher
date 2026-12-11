@@ -15,5 +15,9 @@ if(hosted_major GREATER_EQUAL 3)
 else()
     set(c6_fw "${hosted_ver}")
 endif()
+# Test builds: -DLX_C6_FW_OVERRIDE=3.1.0 makes the launcher install that C6 firmware instead
+if(DEFINED LX_C6_FW_OVERRIDE)
+    set(c6_fw "${LX_C6_FW_OVERRIDE}")
+endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE LX_HOSTED_VERSION="${hosted_ver}" LX_C6_FW_VERSION="${c6_fw}"
                            LX_HOSTED_MAJOR=${hosted_major} LX_HOSTED_MINOR=${hosted_minor})
