@@ -84,13 +84,16 @@ static bool strip_init(void)
 static lx_surface_t *s_surface;           /* v1: one surface at a time */
 #define MAX_FBS 3
 static bool s_fb_clean[MAX_FBS];          /* fb holds only black outside the surface rect */
-static int s_scanned = -1;                /* with three buffers: the one the panel may still be scanning */
 static int s_launcher_back = -1;          /* the buffer lx_comp_launcher_begin handed out */
 
-/* The framebuffer to draw the next picture into. With two, the one not shown, once the last flip is
- * done (as before). With three, one that is neither the last one shown nor, while that flip has not
- * happened yet, the one still on the panel: nothing waits for the panel, the PPA starts at once.
- * Called with s_lock. */
+/* Three framebuffers: the next picture is drawn into the one that is neither queued nor on the panel,
+ * while the last one waits for its flip; a show waits for that flip first. So at most one picture is
+ * queued and none is dropped, an app that presents faster than the panel is paced by it as with two
+ * buffers, and the PPA works during the wait instead of after it. Because a show always comes after
+ * the flip before it, the buffer on the panel until the next flip is known exactly: s_before. */
+static int s_before = -1;                 /* on the panel while the last show waits for its flip */
+
+/* The framebuffer to draw the next picture into. Called with s_lock. */
 static int back_fb(void)
 {
     int n = bsp_display_fb_count(), cur = bsp_display_visible();
@@ -98,18 +101,20 @@ static int back_fb(void)
         bsp_display_wait_flip(FLIP_WAIT_MS);
         return cur ^ 1;
     }
-    bool flipped = bsp_display_wait_flip(0);
+    if (bsp_display_wait_flip(0)) return (cur + 1) % n;   /* the last show is on the panel */
     for (int i = 0; i < n; i++)
-        if (i != cur && (flipped || i != s_scanned)) return i;
-    bsp_display_wait_flip(FLIP_WAIT_MS);        /* not reached with three buffers */
+        if (i != cur && i != s_before) return i;
+    bsp_display_wait_flip(FLIP_WAIT_MS);      /* not reached with three buffers */
     return (cur + 1) % n;
 }
 
-/* Show fb index, remembering which one the panel scans until that flip happens */
+/* Show fb index; with three buffers after the flip of the one before. Called with s_lock. */
 static void show_fb(int index)
 {
-    int cur = bsp_display_visible();
-    if (bsp_display_wait_flip(0)) s_scanned = cur;  /* else the panel still scans the older one */
+    if (bsp_display_fb_count() >= 3) {
+        bsp_display_wait_flip(FLIP_WAIT_MS);
+        s_before = bsp_display_visible();
+    }
     bsp_display_show(index);
 }
 static int s_dw, s_dh;                    /* landscape display size */
@@ -855,7 +860,9 @@ static esp_err_t present_job(lx_surface_t *s, const void *src)
     int64_t t1 = esp_timer_get_time();
     if (err == ESP_OK) {
         if (s_fps_on) fps_draw(fb, t1);
-        show_fb(back);
+        int64_t t_s = esp_timer_get_time();
+        show_fb(back);                       /* three buffers: waits for the flip before */
+        s->t_wait += esp_timer_get_time() - t_s;
         if (s->frames++ == 0) s->t_first = t1;
         s->t_ppa += t1 - t0;
         /* every 2 s while an app runs: its pictures a second and where a picture's time goes */
@@ -864,7 +871,7 @@ static esp_err_t present_job(lx_surface_t *s, const void *src)
         if (s->frames == 1) { since = t1; ppa0 = s->t_ppa; wait0 = s->t_wait; frames0 = 1; }
         else if (t1 - since >= 2000000) {
             uint32_t n = s->frames - frames0;
-            ESP_LOGI(TAG, "app %dx%d: %.1f pictures/s, PPA %.1f ms, waiting %.1f ms a picture, %d framebuffers",
+            ESP_LOGD(TAG, "app %dx%d: %.1f pictures/s, PPA %.1f ms, waiting %.1f ms a picture, %d framebuffers",
                      s->w, s->h, n * 1e6 / (t1 - since), (s->t_ppa - ppa0) / 1000.0 / n,
                      (s->t_wait - wait0) / 1000.0 / n, bsp_display_fb_count());
             since = t1; ppa0 = s->t_ppa; wait0 = s->t_wait; frames0 = s->frames;
