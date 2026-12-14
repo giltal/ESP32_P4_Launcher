@@ -80,7 +80,36 @@ static bool strip_init(void)
     return s_strip[0] && s_strip[1];
 }
 static lx_surface_t *s_surface;           /* v1: one surface at a time */
-static bool s_fb_clean[2];                /* fb holds only black outside the surface rect */
+#define MAX_FBS 3
+static bool s_fb_clean[MAX_FBS];          /* fb holds only black outside the surface rect */
+static int s_scanned = -1;                /* with three buffers: the one the panel may still be scanning */
+static int s_launcher_back = -1;          /* the buffer lx_comp_launcher_begin handed out */
+
+/* The framebuffer to draw the next picture into. With two, the one not shown, once the last flip is
+ * done (as before). With three, one that is neither the last one shown nor, while that flip has not
+ * happened yet, the one still on the panel: nothing waits for the panel, the PPA starts at once.
+ * Called with s_lock. */
+static int back_fb(void)
+{
+    int n = bsp_display_fb_count(), cur = bsp_display_visible();
+    if (n < 3) {
+        bsp_display_wait_flip(FLIP_WAIT_MS);
+        return cur ^ 1;
+    }
+    bool flipped = bsp_display_wait_flip(0);
+    for (int i = 0; i < n; i++)
+        if (i != cur && (flipped || i != s_scanned)) return i;
+    bsp_display_wait_flip(FLIP_WAIT_MS);        /* not reached with three buffers */
+    return (cur + 1) % n;
+}
+
+/* Show fb index, remembering which one the panel scans until that flip happens */
+static void show_fb(int index)
+{
+    int cur = bsp_display_visible();
+    if (bsp_display_wait_flip(0)) s_scanned = cur;  /* else the panel still scans the older one */
+    bsp_display_show(index);
+}
 static int s_dw, s_dh;                    /* landscape display size */
 
 /* Async present: the worker waits for the flip, scales with the PPA and flips while the app
@@ -106,7 +135,7 @@ static void present_worker(void *arg)
         /* the flip first, without s_lock: a vsync wait under it held the app's blit_yuv / blit / fill
          * (their CPU work included) for up to a frame. present_job waits again under the lock: at once,
          * unless another flip came in between */
-        bsp_display_wait_flip(FLIP_WAIT_MS);
+        if (bsp_display_fb_count() < 3) bsp_display_wait_flip(FLIP_WAIT_MS);
         xSemaphoreTake(s_lock, portMAX_DELAY);
         if (s_job.s && s_job.s == s_surface) present_job(s_job.s, s_job.src);
         s_job.s = NULL;
@@ -118,7 +147,7 @@ static void present_worker(void *arg)
 esp_err_t lx_comp_init(void)
 {
     if (s_lock) return ESP_OK;
-    if (bsp_display_fb_count() < 2) return ESP_ERR_INVALID_STATE;
+    if (bsp_display_fb_count() < 2 || bsp_display_fb_count() > MAX_FBS) return ESP_ERR_INVALID_STATE;
     const bsp_info_t *b = bsp_info();
     bool portrait = b->display_rot == 90 || b->display_rot == 270;
     s_dw = portrait ? b->display_h : b->display_w;
@@ -219,7 +248,7 @@ lx_surface_t *lx_comp_surface_create(int w, int h, lx_scale_t scale, int buffers
         }
     }
     layout(s);
-    s_fb_clean[0] = s_fb_clean[1] = false;
+    memset(s_fb_clean, 0, sizeof(s_fb_clean));
     s_surface = s;
     ESP_LOGI(TAG, "surface %dx%d x%d -> %dx%d at %d,%d (scale %.4g x %.4g)", w, h, buffers,
              s->dst.w, s->dst.h, s->dst.x, s->dst.y, s->sx, s->sy);
@@ -711,7 +740,7 @@ static int s_fps_val = -1;
 
 void lx_comp_set_fps(bool on)
 {
-    if (s_fps_on && !on) s_fb_clean[0] = s_fb_clean[1] = false;   /* the box may be in the black border */
+    if (s_fps_on && !on) memset(s_fb_clean, 0, sizeof(s_fb_clean));   /* the box may be in the black border */
     s_fps_on = on;
     s_fps_t0 = 0;
     s_fps_val = -1;
@@ -759,9 +788,8 @@ static esp_err_t present_job(lx_surface_t *s, const void *src)
 {
     const bsp_info_t *b = bsp_info();
     int64_t t_w = esp_timer_get_time();
-    bsp_display_wait_flip(FLIP_WAIT_MS);       /* at once when the worker waited already (and no flip came since) */
+    int back = back_fb();                       /* two buffers: at once when the worker waited already */
     s->t_wait += esp_timer_get_time() - t_w;
-    int back = bsp_display_visible() ^ 1;
     uint16_t *fb = bsp_display_fb(back);
     size_t fb_bytes = (size_t)b->display_w * b->display_h * 2;
     if (!s_fb_clean[back]) {
@@ -800,9 +828,20 @@ static esp_err_t present_job(lx_surface_t *s, const void *src)
     int64_t t1 = esp_timer_get_time();
     if (err == ESP_OK) {
         if (s_fps_on) fps_draw(fb, t1);
-        bsp_display_show(back);
+        show_fb(back);
         if (s->frames++ == 0) s->t_first = t1;
         s->t_ppa += t1 - t0;
+        /* every 2 s while an app runs: its pictures a second and where a picture's time goes */
+        static int64_t since, ppa0, wait0;
+        static uint32_t frames0;
+        if (s->frames == 1) { since = t1; ppa0 = s->t_ppa; wait0 = s->t_wait; frames0 = 1; }
+        else if (t1 - since >= 2000000) {
+            uint32_t n = s->frames - frames0;
+            ESP_LOGI(TAG, "app %dx%d: %.1f pictures/s, PPA %.1f ms, waiting %.1f ms a picture, %d framebuffers",
+                     s->w, s->h, n * 1e6 / (t1 - since), (s->t_ppa - ppa0) / 1000.0 / n,
+                     (s->t_wait - wait0) / 1000.0 / n, bsp_display_fb_count());
+            since = t1; ppa0 = s->t_ppa; wait0 = s->t_wait; frames0 = s->frames;
+        }
     } else {
         ESP_LOGE(TAG, "PPA SRM failed: %s", esp_err_to_name(err));
     }
@@ -864,8 +903,7 @@ esp_err_t lx_comp_launcher_present(const uint16_t *frame)
     const bsp_info_t *b = bsp_info();
     size_t bytes = (size_t)s_dw * s_dh * 2;
     esp_cache_msync((void *)frame, bytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
-    bsp_display_wait_flip(FLIP_WAIT_MS);
-    int back = bsp_display_visible() ^ 1;
+    int back = back_fb();
     uint16_t *fb = bsp_display_fb(back);
     ppa_srm_oper_config_t op = {
         .in = {
@@ -890,7 +928,7 @@ esp_err_t lx_comp_launcher_present(const uint16_t *frame)
     esp_err_t err = ppa_do_scale_rotate_mirror(s_srm, &op);
     if (err == ESP_OK) {
         s_fb_clean[back] = false;
-        bsp_display_show(back);
+        show_fb(back);
     } else {
         ESP_LOGE(TAG, "launcher present: PPA SRM failed: %s", esp_err_to_name(err));
     }
@@ -923,8 +961,8 @@ static uint16_t *launcher_begin(bool over_app)
         xSemaphoreGive(s_lock);
         return NULL;
     }
-    bsp_display_wait_flip(FLIP_WAIT_MS);
-    int back = bsp_display_visible() ^ 1;
+    int back = back_fb();
+    s_launcher_back = back;
     s_fb_clean[back] = false;           /* the app's next present redraws the letterbox */
     return bsp_display_fb(back);
 }
@@ -999,9 +1037,10 @@ esp_err_t lx_comp_screenshot(char *path, size_t len)
 void lx_comp_launcher_end(void)
 {
     const bsp_info_t *b = bsp_info();
-    int back = bsp_display_visible() ^ 1;
+    int back = s_launcher_back >= 0 ? s_launcher_back : bsp_display_visible() ^ 1;   /* the one begin gave */
+    s_launcher_back = -1;
     esp_cache_msync(bsp_display_fb(back), (size_t)b->display_w * b->display_h * 2,
                     ESP_CACHE_MSYNC_FLAG_DIR_C2M);
-    bsp_display_show(back);
+    show_fb(back);
     xSemaphoreGive(s_lock);
 }
