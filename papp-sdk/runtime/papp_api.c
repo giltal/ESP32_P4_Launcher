@@ -385,6 +385,30 @@ const papp_if_irq_t  *papp_irq(void)  { return IRQ; }
 const papp_if_codc_t *papp_codc(void) { return CODC; }
 const papp_if_cam_t  *papp_cam(void)  { return CAM; }
 const papp_if_espn_t *papp_espn(void) { return ESPN; }
+int papp_espn_get_only(void)
+{
+    if (!ESPN || ESPN->hdr.version < 2 ||
+        ESPN->hdr.size < offsetof(papp_if_espn_t, get_only) + sizeof(ESPN->get_only) || !ESPN->get_only)
+        return PAPP_E_UNSUPPORTED;
+    return ESPN->get_only();
+}
+int papp_espn_set_only(bool enabled)
+{
+    if (!ESPN || ESPN->hdr.version < 2 ||
+        ESPN->hdr.size < offsetof(papp_if_espn_t, set_only) + sizeof(ESPN->set_only) || !ESPN->set_only)
+        return PAPP_E_UNSUPPORTED;
+    return ESPN->set_only(enabled);
+}
+
+int papp_wifi_is_enabled(void)
+{
+    int only = papp_espn_get_only();
+    return only < 0 ? only : (only == 0);
+}
+int papp_wifi_set_enabled(bool enabled)
+{
+    return papp_espn_set_only(!enabled);
+}
 
 /* papp_irq_thread: a thread on the interrupt's core that calls fn per event until h is detached or the
  * app is asked to exit */

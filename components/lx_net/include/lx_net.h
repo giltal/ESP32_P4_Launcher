@@ -38,10 +38,12 @@ lx_net_state_t lx_net_state(void);
 const char *lx_net_ssid(void);              /* connected or saved network, "" if none */
 const char *lx_net_ip(void);
 
-/* Scan-free policy, persisted in NVS and applied only on the next boot. */
+/* Effective scan-free policy. Only Settings persists it in NVS. A PAPP override ends at teardown. */
 bool lx_net_espnow_only(void);
-bool lx_net_espnow_next_boot(void);
-esp_err_t lx_net_set_espnow_only(bool enabled);
+bool lx_net_mode_pending(void);
+esp_err_t lx_net_mode_error(void);
+esp_err_t lx_net_set_espnow_only(bool enabled); /* enqueue; poll pending and error */
+esp_err_t lx_net_app_set_espnow_only(bool enabled); /* temporary for this run; caller stopped ESPN */
 
 void lx_net_scan(void);                     /* result: lx_net_scan_results */
 int  lx_net_scan_results(lx_net_ap_t *out, int max);    /* -1 while scanning */

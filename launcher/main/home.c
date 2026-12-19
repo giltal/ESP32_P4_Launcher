@@ -1175,7 +1175,7 @@ static void kb_shape(lv_obj_t *kb);
 static lv_obj_t *screen_keyboard(void);
 static void kb_move(lv_obj_t *kb, uint32_t key);
 static void kb_enter(lv_obj_t *kb);
-static bool s_wifi_scanning;
+static bool s_wifi_scanning, s_wifi_mode_waiting;
 enum { PW_WIFI, PW_NEW_FOLDER, PW_RENAME, PW_CB };  /* s_pw_scr also asks for folder names, and for ui_ask_text */
 static void (*s_pw_cb)(const char *text);
 static int s_pw_mode;
@@ -1183,69 +1183,102 @@ static void folder_name_done(const char *name);
 static EXT_RAM_BSS_ATTR lx_net_ap_t s_wifi_aps[LX_NET_MAX_APS];
 static int s_wifi_sel;
 
+static bool wifi_locked(void) { return lx_net_espnow_only() || lx_net_mode_pending(); }
+
 static void wifi_focus(void)
 {
     /* Keep the focus on a button across a scan; list rows are rebuilt by it */
     lv_obj_t *keep = s_focused;
     bool fixed = keep == s_wifi_back || keep == s_wifi_scan || keep == s_wifi_forget || keep == s_web_btn ||
                  keep == s_wifi_tz || keep == s_wifi_mode || (keep && keep == s_dl_btn);
-    if (lx_net_espnow_only() && (keep == s_wifi_scan || keep == s_wifi_forget)) fixed = false;
+    if (wifi_locked() && (keep == s_wifi_scan || keep == s_wifi_forget)) fixed = false;
     if (fixed) lv_obj_remove_state(keep, LV_STATE_FOCUSED);
     focus_clear_list();
     focus_add(s_wifi_back);
     focus_add(s_wifi_mode);
-    if (!lx_net_espnow_only()) { focus_add(s_wifi_scan); focus_add(s_wifi_forget); }
+    if (!wifi_locked()) { focus_add(s_wifi_scan); focus_add(s_wifi_forget); }
     if (s_dl_btn) focus_add(s_dl_btn);
     focus_add(s_web_btn);
     focus_add(s_wifi_tz);
-    if (!lx_net_espnow_only()) {
+    if (!wifi_locked()) {
         for (uint32_t i = 0; i < lv_obj_get_child_count(s_wifi_list); i++)
             focus_add(lv_obj_get_child(s_wifi_list, i));
     }
     s_focused = NULL;
-    focus_set(fixed && lv_screen_active() == s_wifi_scr ? keep : lx_net_espnow_only() ? s_wifi_mode : s_wifi_scan);
+    focus_set(fixed && lv_screen_active() == s_wifi_scr ? keep : wifi_locked() ? s_wifi_mode : s_wifi_scan);
 }
 
 static void on_wifi_scan(lv_event_t *ev)
 {
-    if (lx_net_espnow_only()) return;
+    if (wifi_locked()) return;
     s_wifi_scanning = true;
+    if (s_focused && lv_obj_get_parent(s_focused) == s_wifi_list) focus_set(s_wifi_scan);
     lv_obj_clean(s_wifi_list);
+    wifi_focus();
     lx_net_scan();
 }
 
 static void wifi_mode_refresh(void)
 {
-    bool active = lx_net_espnow_only(), next = lx_net_espnow_next_boot();
-    lv_label_set_text(lv_obj_get_child(s_wifi_mode, 0), next ? "ESP-NOW only: on" : "ESP-NOW only: off");
-    lv_label_set_text(s_wifi_mode_note, active != next ? "Restart to apply." :
-                     active ? "Wi-Fi scans and joins disabled." : "Normal Wi-Fi operation.");
-    if (active) {
+    bool enabled = !lx_net_espnow_only(), pending = lx_net_mode_pending();
+    lv_label_set_text(lv_obj_get_child(s_wifi_mode, 0), enabled ? "Wi-Fi: on" : "Wi-Fi: off");
+    /* Keep the same status colour while the button has keyboard/touch focus. */
+    lv_color_t color = enabled ? lv_color_hex(0x1E8E4E) : C_RED;
+    lv_obj_set_style_bg_color(s_wifi_mode, color, 0);
+    lv_obj_set_style_bg_color(s_wifi_mode, color, LV_STATE_FOCUSED);
+    lv_obj_set_style_bg_color(s_wifi_mode, color, LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(s_wifi_mode, color, LV_STATE_FOCUSED | LV_STATE_PRESSED);
+    lv_label_set_text(s_wifi_mode_note, pending ? "Changing Wi-Fi setting..." :
+                     enabled ? "Wi-Fi scans and joins enabled." : "Wi-Fi scans and joins disabled.");
+    if (pending) s_wifi_mode_waiting = true;
+    if (pending) lv_obj_add_state(s_wifi_mode, LV_STATE_DISABLED);
+    else lv_obj_remove_state(s_wifi_mode, LV_STATE_DISABLED);
+    if (wifi_locked()) {
         lv_obj_add_state(s_wifi_scan, LV_STATE_DISABLED);
         lv_obj_add_state(s_wifi_forget, LV_STATE_DISABLED);
+    } else {
+        lv_obj_remove_state(s_wifi_scan, LV_STATE_DISABLED);
+        lv_obj_remove_state(s_wifi_forget, LV_STATE_DISABLED);
     }
-}
-
-static void on_wifi_mode(lv_event_t *ev)
-{
-    if (lx_net_set_espnow_only(!lx_net_espnow_next_boot()) != ESP_OK) {
-        lv_label_set_text(s_wifi_mode_note, "Could not save setting.");
-        return;
-    }
-    wifi_mode_refresh();
 }
 
 static void web_refresh(void);
+
+static void on_wifi_mode(lv_event_t *ev)
+{
+    if (lx_net_mode_pending()) return;
+    if (lx_web_running() || store_installing()) {
+        lv_label_set_text(s_wifi_mode_note, "Finish file transfers first.");
+        return;
+    }
+    if (lx_net_set_espnow_only(!lx_net_espnow_only()) != ESP_OK) {
+        lv_label_set_text(s_wifi_mode_note, "Radio busy; try again.");
+        return;
+    }
+    s_wifi_mode_waiting = true;
+    s_wifi_scanning = false;
+    focus_clear_list();
+    lv_obj_clean(s_wifi_list);
+    lv_list_add_text(s_wifi_list, "Changing Wi-Fi setting...");
+    wifi_mode_refresh();
+    wifi_focus();
+}
 
 static void on_wifi_open(lv_event_t *ev)
 {
     lv_screen_load(s_wifi_scr);
     wifi_mode_refresh();
     web_refresh();
-    if (!lx_net_espnow_only()) { wifi_focus(); on_wifi_scan(NULL); }
+    if (s_wifi_mode_waiting && !lx_net_mode_pending()) {
+        s_wifi_mode_waiting = false;
+        if (lx_net_mode_error() != ESP_OK) lv_label_set_text(s_wifi_mode_note, "Could not change mode; retry.");
+    }
+    if (!wifi_locked()) { wifi_focus(); on_wifi_scan(NULL); }
     else {
+        focus_clear_list();
         lv_obj_clean(s_wifi_list);
-        lv_list_add_text(s_wifi_list, "ESP-NOW only: app controls the radio channel.");
+        lv_list_add_text(s_wifi_list, lx_net_mode_pending() ? "Changing Wi-Fi setting..." :
+                         "Wi-Fi off. ESP-NOW apps can still use the radio.");
         wifi_focus();
     }
 }
@@ -1296,6 +1329,7 @@ static void on_wifi_tz(lv_event_t *ev)
 
 static void on_wifi_pick(lv_event_t *ev)
 {
+    if (wifi_locked()) return;
     s_wifi_sel = (int)(intptr_t)lv_event_get_user_data(ev);
     if (!s_wifi_aps[s_wifi_sel].secure) {
         lx_net_connect(s_wifi_aps[s_wifi_sel].ssid, "");
@@ -1401,7 +1435,7 @@ static void build_wifi_screens(void)
     lv_obj_set_style_outline_width(s_wifi_tz, 3, LV_STATE_FOCUSED);
     lv_obj_set_style_outline_color(s_wifi_tz, C_ACCENT, LV_STATE_FOCUSED);
     lv_obj_add_event_cb(s_wifi_tz, on_wifi_tz, LV_EVENT_VALUE_CHANGED, NULL);
-    s_wifi_mode = wifi_button(s_wifi_scr, 24, 154, 264, "ESP-NOW only: off", on_wifi_mode);
+    s_wifi_mode = wifi_button(s_wifi_scr, 24, 154, 264, "Wi-Fi: on", on_wifi_mode);
     s_wifi_mode_note = label(s_wifi_scr, &lv_font_montserrat_16, C_DIM, "");
     lv_obj_set_pos(s_wifi_mode_note, 304, 168);
     wifi_mode_refresh();
@@ -1658,6 +1692,19 @@ static void wifi_tick(void)
     int64_t now = esp_timer_get_time();
     if (lv_screen_active() != s_wifi_scr || now - last < 300000) return;
     last = now;
+    if (s_wifi_mode_waiting && !lx_net_mode_pending()) {
+        s_wifi_mode_waiting = false;
+        wifi_mode_refresh();
+        focus_clear_list();
+        lv_obj_clean(s_wifi_list);
+        if (lx_net_mode_error() != ESP_OK)
+            lv_label_set_text(s_wifi_mode_note, "Could not change mode; retry.");
+        if (lx_net_espnow_only())
+            lv_list_add_text(s_wifi_list, "Wi-Fi off. ESP-NOW apps can still use the radio.");
+        else lv_list_add_text(s_wifi_list, "Wi-Fi available. Tap Scan for networks.");
+        wifi_focus();
+        web_refresh();
+    }
     char buf[96];
     switch (lx_net_state()) {
     case LX_NET_CONNECTED:
@@ -1679,7 +1726,7 @@ static void wifi_tick(void)
     snprintf(buf, sizeof(buf), "Wi-Fi chip firmware %s (launcher: esp_hosted %s)",
              !c6[0] ? "-" : c6[0] == '?' ? "unknown" : c6, lx_c6_host_version());
     lv_label_set_text(s_wifi_chip, buf);
-    if (!s_wifi_scanning) return;
+    if (!s_wifi_scanning || wifi_locked()) return;
     int n = lx_net_scan_results(s_wifi_aps, LX_NET_MAX_APS);
     if (n < 0) return;
     s_wifi_scanning = false;
@@ -2471,6 +2518,7 @@ static lv_obj_t *menu_add(const char *text, int act)
 /* The password can't be read back, so forgetting a network has to be asked */
 static void on_wifi_forget(lv_event_t *ev)
 {
+    if (wifi_locked()) return;
     char title[64];
     snprintf(title, sizeof(title), "Forget %s?", lx_net_ssid()[0] ? lx_net_ssid() : "this network");
     menu_open(title, "You will need its password to join again.", 2);

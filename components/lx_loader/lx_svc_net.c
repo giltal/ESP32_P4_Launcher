@@ -1283,9 +1283,8 @@ int lx_svc_net_end_run(void)
             slot_close(&s_socks[i]);
             n++;
         }
-    if (s_held) {
-        s_held = false;
-        lx_net_app_release();
-    }
+    s_held = false;
+    /* A policy setter can precede the first NET/ESPN hold. */
+    lx_net_app_release();
     return n;
 }

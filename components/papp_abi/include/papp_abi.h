@@ -1653,7 +1653,7 @@ typedef struct {
  * for the run, like NET; teardown stops ESP-NOW and forgets the peers. */
 
 #define PAPP_IF_ESPN      PAPP_FOURCC('E', 'S', 'P', 'N')
-#define PAPP_IF_ESPN_VER  1
+#define PAPP_IF_ESPN_VER  2     /* v2: persistent scan-free mode control */
 
 #define PAPP_ESPN_MAX_LEN     1470       /* a packet's data, at most (ESP-NOW v2)                        */
 #define PAPP_ESPN_V1_LEN      250        /* what every ESP-NOW peer takes                                */
@@ -1748,6 +1748,12 @@ typedef struct {
      * (start() sets 24 Mbps; PAPP_ESPN_RATE_1M = ESP-NOW's own, for the longest range).
      * PAPP_E_OK, PAPP_E_ARG, PAPP_E_UNSUPPORTED (not started). The receiver needs no setting. */
     int  (*set_rate)(const uint8_t mac[6], uint8_t rate);
+    /* v2, optional: effective policy, 0 normal or 1 only. Negative PAPP_E_* on error.
+     * set_only overrides it for this run only. Call before start() or after stop().
+     * Explicit user choice in the app is recommended: this disconnects normal Wi-Fi.
+     * On success the radio is ready for a new start(channel). */
+    int  (*get_only)(void);
+    int  (*set_only)(bool enabled);
 } papp_if_espn_t;
 
 /* A codec module (/sd/launcher/codecs/<codec>.papp, built with papp_build --module): a PAPP image whose entry

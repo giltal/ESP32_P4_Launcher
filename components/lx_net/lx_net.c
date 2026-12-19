@@ -4,6 +4,7 @@
 #include "bsp.h"
 
 #include <errno.h>
+#include <stdatomic.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,7 +37,7 @@ static const char *TAG = "lx_net";
 #define TASK_STACK    6144
 
 typedef enum { CMD_SCAN, CMD_CONNECT, CMD_FORGET, CMD_PAUSE, CMD_RESUME, CMD_RETRY, CMD_JOIN, CMD_C6_INFO, CMD_C6_UPDATE, CMD_RADIO,
-               CMD_APP_HOLD, CMD_APP_RELEASE, CMD_APP_JOIN, CMD_AP_START, CMD_AP_STOP, CMD_RESTORE } cmd_t;
+               CMD_APP_HOLD, CMD_APP_RELEASE, CMD_APP_JOIN, CMD_AP_START, CMD_AP_STOP, CMD_RESTORE, CMD_MODE } cmd_t;
 
 static const struct { const char *name, *posix; } k_zones[] = {
     { "Not set", NULL },
@@ -61,9 +62,16 @@ static const struct { const char *name, *posix; } k_zones[] = {
 static QueueHandle_t s_q;
 static volatile lx_net_state_t s_state = LX_NET_OFF;
 static bool s_started, s_paused, s_want, s_save, s_sntp;
-/* Immutable for this boot: switching modes requires a restart so queued scans
- * and STA reconnects can never overlap a new ESP-NOW session. */
-static bool s_espnow_only, s_espnow_next;
+/* Mode is committed by the network task only. A pending request immediately
+ * gates scans, association and retries while the current blocking scan drains. */
+static atomic_bool s_espnow_only;      /* effective, including any PAPP override */
+static bool s_user_only;               /* Settings preference, owned by net_task after init */
+static atomic_bool s_app_mode_used;    /* also covers a queued change before NET hold */
+static bool s_restart_failed;          /* distinct from an intentional launcher pause */
+static unsigned s_restart_attempts;
+static atomic_int s_mode_request; /* 0 idle, 1 normal, 2 only; bit 2: app request */
+static atomic_int s_mode_error;
+static bool wifi_blocked(void) { return s_espnow_only || s_mode_request; }
 static int s_retries, s_tz, s_drops, s_last_reason;
 static volatile int64_t s_joined_us;   /* when the link came up without an address yet, 0 = not waiting */
 static volatile int s_sta_chan;        /* channel of the network joined (0: none), for lx_net_channel */
@@ -76,14 +84,15 @@ static esp_timer_handle_t s_retry_timer;
 
 /* An app using NET holds the radio (no pause), may join another network for its run (s_temp:
    the saved one is kept in s_saved_*) and may run a SoftAP beside the station. */
-static bool s_app, s_temp, s_saved_want, s_ap_on;
+static atomic_bool s_app;
+static bool s_temp, s_saved_want, s_ap_on;
 static char s_saved_ssid[33], s_saved_pass[65];
 static char s_app_ssid[33], s_app_pass[65];
 static struct { char ssid[33], pass[65]; uint8_t channel, max; } s_ap_req;
 static esp_netif_t *s_ap_netif;
 static volatile int s_ap_clients;
 static QueueHandle_t s_app_ev;
-static SemaphoreHandle_t s_call_lock, s_call_done;
+static SemaphoreHandle_t s_call_lock, s_call_done, s_release_done;
 static esp_err_t s_call_err;
 
 static void app_event(uint8_t type, uint16_t code)
@@ -174,7 +183,7 @@ static void creds_load(void)
         if (nvs_get_str(h, "pass", s_pass, &b) != ESP_OK) s_pass[0] = 0;
     }
     uint8_t only = 0;
-    if (nvs_get_u8(h, "espnow_only", &only) == ESP_OK) s_espnow_only = s_espnow_next = only != 0;
+    if (nvs_get_u8(h, "espnow_only", &only) == ESP_OK) s_espnow_only = s_user_only = only != 0;
     uint8_t tz;
     if (nvs_get_u8(h, "tz", &tz) == ESP_OK && tz < ZONES) s_tz = tz;
     nvs_close(h);
@@ -240,6 +249,7 @@ static void on_ethernet_got_ip(void *arg, esp_event_base_t base, int32_t id, voi
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
+        if (s_mode_request) return; /* network task owns the transition */
         if (s_espnow_only) { esp_wifi_disconnect(); return; }
         const wifi_event_sta_connected_t *ev = data;
         ESP_LOGI(TAG, "joined " MACSTR " on channel %d, waiting for an address", MAC2STR(ev->bssid), ev->channel);
@@ -254,7 +264,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         s_drops++;
         s_last_reason = dis->reason;
         app_event(LX_NET_EV_DISCONNECTED, dis->reason);
-        if (s_paused || !s_want) return;
+        if (wifi_blocked() || s_paused || !s_want) return;
         if (++s_retries > MAX_RETRIES && (s_save || s_temp)) {   /* a new or app network: give up */
             s_want = false;
             s_state = LX_NET_FAILED;
@@ -270,6 +280,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         if (s_ap_clients > 0) s_ap_clients--;
         app_event(LX_NET_EV_AP_LEFT, (uint16_t)s_ap_clients);
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        if (s_mode_request) return; /* network task owns the transition */
         if (s_espnow_only) { esp_wifi_disconnect(); return; }
         const ip_event_got_ip_t *ev = data;
         wifi_ap_record_t cur;           /* late, from the network an app's join just left */
@@ -319,7 +330,7 @@ static esp_err_t wifi_start(void)
 {
     esp_err_t e = esp_wifi_start();
     /* Keep the radio initialized for ESPN/BLE but never join an AP. */
-    if (e == ESP_OK && s_espnow_only) esp_wifi_disconnect();
+    if (e == ESP_OK && wifi_blocked()) esp_wifi_disconnect();
     int cap = bsp_wifi_max_tx_qdbm();
     if (e == ESP_OK && cap > 0) {
         esp_err_t pe = esp_wifi_set_max_tx_power((int8_t)cap);
@@ -379,7 +390,7 @@ static bool radio_start(void)
 
 static void join(void)
 {
-    if (s_espnow_only) return;
+    if (wifi_blocked()) return;
     wifi_config_t c = { 0 };
     memcpy(c.sta.ssid, s_ssid, strnlen(s_ssid, sizeof(c.sta.ssid)));   /* may fill the field */
     memcpy(c.sta.password, s_pass, strnlen(s_pass, sizeof(c.sta.password)));
@@ -391,14 +402,18 @@ static void join(void)
     esp_wifi_connect();
 }
 
+static esp_err_t resume_driver(void);
+
 static void do_scan(void)
 {
-    if (s_espnow_only) { s_ap_count = 0; return; }
+    if (wifi_blocked()) { s_ap_count = 0; return; }
     s_ap_count = -1;
     if (!radio_start()) {
         s_ap_count = 0;
         return;
     }
+    if (wifi_blocked()) { s_ap_count = 0; return; }
+    if (s_paused && resume_driver() != ESP_OK) { s_ap_count = 0; return; }
     lx_net_state_t was = s_state;
     if (was == LX_NET_CONNECTING) esp_wifi_disconnect();    /* a scan is refused during a join */
     s_state = LX_NET_SCANNING;
@@ -423,8 +438,8 @@ static void do_scan(void)
     }
     free(rec);
     s_state = s_state == LX_NET_SCANNING ? was : s_state;
-    s_ap_count = out;
-    app_event(LX_NET_EV_SCAN_DONE, (uint16_t)out);
+    s_ap_count = wifi_blocked() ? 0 : out;
+    if (!wifi_blocked()) app_event(LX_NET_EV_SCAN_DONE, (uint16_t)out);
 }
 
 static esp_err_t ap_start(void)
@@ -465,11 +480,117 @@ static void ap_stop(void)
     ESP_LOGI(TAG, "SoftAP stopped");
 }
 
+/* Keep the saved credentials on SD/NVS. Only the policy bit changes. */
+static esp_err_t save_mode(bool enabled)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) return err;
+    err = nvs_set_u8(h, "espnow_only", enabled);
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+    return err;
+}
+
+/* Keep failed starts retryable. Never report a running STA after a failed start. */
+static esp_err_t resume_driver(void)
+{
+    esp_err_t err = wifi_start();
+    s_paused = s_restart_failed = err != ESP_OK;
+    if (s_restart_failed) s_state = LX_NET_NO_RADIO;
+    else s_restart_attempts = 0;
+    return err;
+}
+
+/* Called exclusively by net_task, after any blocking launcher scan has completed.
+ * Reject a UI request while an app holds NET/ESPN, and all requests during diagnostics.
+ * An explicit app request is allowed after that app has stopped its ESPN session. */
+static void apply_mode(bool restoring)
+{
+    bool old = s_espnow_only;
+    int request = s_mode_request;
+    bool enable = (request & 3) == 2;
+    esp_err_t err = ESP_OK;
+    bool app = (request & 4) != 0;
+    if (old == enable) goto done;
+    if (!restoring && ((s_app && !app) || lx_net_diag_busy())) {
+        err = ESP_ERR_INVALID_STATE;
+        goto done;
+    }
+
+    s_restart_attempts = 0;
+    bool unsaved = s_save;
+    s_want = false;
+    s_save = false;
+    esp_timer_stop(s_retry_timer);
+    s_retries = 0;
+    s_joined_us = 0;
+    s_sta_chan = 0;
+    s_ip[0] = 0;
+    s_ap_count = 0;
+    memset(s_aps, 0, sizeof(s_aps));
+    if (s_temp) {
+        memcpy(s_ssid, s_saved_ssid, sizeof(s_ssid));
+        memcpy(s_pass, s_saved_pass, sizeof(s_pass));
+        s_temp = false;
+    }
+    if (s_started && !s_paused) {
+        ap_stop();
+        /* Stop/start Wi-Fi, not the C6 or the P4. This also terminates an
+         * association's implicit scan. No scanner can enter while pending. */
+        esp_wifi_disconnect();
+        err = esp_wifi_stop();
+        if (err == ESP_OK) {
+            s_paused = true;
+            err = resume_driver();
+        }
+    } else if (s_started && (s_restart_failed || !app)) {
+        err = resume_driver();
+    }
+    if (unsaved && !file_load()) s_ssid[0] = s_pass[0] = 0;
+    if (err == ESP_OK && !app) {
+        err = save_mode(enable);
+        if (err == ESP_OK) s_user_only = enable;
+    }
+    /* Even a driver failure must not leak the outgoing app's policy into
+     * the next session. The user preference is already safe in NVS. */
+    if (err == ESP_OK || restoring) s_espnow_only = enable;
+    s_state = s_started && !s_paused ? LX_NET_IDLE : LX_NET_OFF;
+    if (s_restart_failed) s_state = LX_NET_NO_RADIO;
+    if (!s_espnow_only) {
+        /* Only re-read the saved network, never an unsuccessful pending join.
+         * If there is no config file, keep the already loaded credentials. */
+        if (!file_load() && unsaved) s_ssid[0] = s_pass[0] = 0;
+        s_want = s_ssid[0] != 0;
+    }
+    atomic_store(&s_mode_error, err);
+    atomic_store(&s_mode_request, 0);
+    if (s_want && !s_paused) {
+        s_state = LX_NET_CONNECTING;
+        if (radio_start()) join();
+    }
+    return;
+done:
+    atomic_store(&s_mode_error, err);
+    atomic_store(&s_mode_request, 0);
+}
+
+/* FIFO barrier after ESPN teardown: even a timed-out setter queued before
+ * release has finished by now. Explicit restoration by older apps is a no-op. */
+static void restore_user_mode(void)
+{
+    if (s_espnow_only != s_user_only) {
+        s_mode_request = (s_user_only ? 2 : 1) | 4;
+        apply_mode(true);
+    }
+    s_app_mode_used = false;
+}
+
 static void retry_fire(void *arg) { post(CMD_JOIN); }
 
 static void net_task(void *arg)
 {
-    if (!s_espnow_only && s_ssid[0]) {
+    if (!wifi_blocked() && s_ssid[0]) {
         s_want = true;
         s_state = LX_NET_CONNECTING;
         if (radio_start()) join();
@@ -477,10 +598,19 @@ static void net_task(void *arg)
     for (;;) {
         cmd_t c;
         if (!xQueueReceive(s_q, &c, pdMS_TO_TICKS(1000))) {
+            /* Bound background attempts. Scan, a mode change or an app hold
+             * can still explicitly retry after the budget runs out. */
+            if (s_restart_failed && !s_mode_request && !s_app && s_restart_attempts < 3) {
+                s_restart_attempts++;
+                if (resume_driver() == ESP_OK) {
+                    s_state = s_want ? LX_NET_CONNECTING : LX_NET_IDLE;
+                    if (s_want) join();
+                }
+            }
             /* Joined but no address (DHCP lost on a weak link): a drop never comes, so leave
              * and let the disconnect handler retry */
             int64_t t = s_joined_us;
-            if (t && !s_paused && s_want && esp_timer_get_time() - t > NO_IP_US) {
+            if (t && !wifi_blocked() && !s_paused && s_want && esp_timer_get_time() - t > NO_IP_US) {
                 ESP_LOGW(TAG, "no address %lld s after joining, rejoining", NO_IP_US / 1000000);
                 s_joined_us = 0;
                 esp_wifi_disconnect();
@@ -488,11 +618,14 @@ static void net_task(void *arg)
             continue;
         }
         switch (c) {
+        case CMD_MODE:
+            apply_mode(false);
+            break;
         case CMD_SCAN:
             do_scan();
             break;
         case CMD_CONNECT:
-            if (s_espnow_only) break;
+            if (wifi_blocked()) break;
             s_temp = false;                 /* a saved network replaces what an app joined for its run */
             s_want = true;
             s_retries = 0;
@@ -501,19 +634,19 @@ static void net_task(void *arg)
             if (radio_start()) join();
             break;
         case CMD_RETRY:                     /* a timer: the task stays free for other requests */
-            if (s_espnow_only) break;
+            if (wifi_blocked()) break;
             esp_timer_stop(s_retry_timer);
             esp_timer_start_once(s_retry_timer, (s_retries > MAX_RETRIES ? 15000 : 1500) * 1000ULL);
             break;
         case CMD_JOIN:                      /* a retry armed by a disconnect that a new join already mended */
-            if (s_want && !s_paused && s_state != LX_NET_CONNECTED) join();
+            if (!wifi_blocked() && s_want && !s_paused && s_state != LX_NET_CONNECTED) join();
             break;
         case CMD_APP_HOLD:
             s_app = true;
             s_call_err = radio_start() ? ESP_OK : ESP_FAIL;     /* BLE needs the C6 link too */
             if (s_call_err == ESP_OK && s_paused) {
-                s_paused = false;
-                wifi_start();
+                s_call_err = resume_driver();
+                if (s_call_err != ESP_OK) { s_app = false; xSemaphoreGive(s_call_done); break; }
                 if (s_want) {
                     s_retries = 0;
                     s_state = LX_NET_CONNECTING;
@@ -522,10 +655,11 @@ static void net_task(void *arg)
                     s_state = LX_NET_IDLE;
                 }
             }
+            if (s_call_err != ESP_OK) s_app = false;
             xSemaphoreGive(s_call_done);
             break;
         case CMD_APP_JOIN:
-            if (s_espnow_only) { s_call_err = ESP_ERR_NOT_SUPPORTED; xSemaphoreGive(s_call_done); break; }
+            if (wifi_blocked()) { s_call_err = ESP_ERR_NOT_SUPPORTED; xSemaphoreGive(s_call_done); break; }
             if (!s_temp) {
                 s_temp = true;
                 s_saved_want = s_want;
@@ -547,7 +681,7 @@ static void net_task(void *arg)
             xSemaphoreGive(s_call_done);
             break;
         case CMD_AP_START:
-            s_call_err = s_espnow_only ? ESP_ERR_NOT_SUPPORTED : ap_start();
+            s_call_err = wifi_blocked() ? ESP_ERR_NOT_SUPPORTED : ap_start();
             xSemaphoreGive(s_call_done);
             break;
         case CMD_AP_STOP:
@@ -556,7 +690,7 @@ static void net_task(void *arg)
             break;
         case CMD_APP_RELEASE:               /* the app ended: its SoftAP and network go */
             ap_stop();
-            if (s_temp) {
+            if (s_temp && s_espnow_only == s_user_only) {
                 s_temp = false;
                 memcpy(s_ssid, s_saved_ssid, sizeof(s_ssid));
                 memcpy(s_pass, s_saved_pass, sizeof(s_pass));
@@ -571,11 +705,12 @@ static void net_task(void *arg)
                 }
             }
             s_app = false;
+            restore_user_mode();
             xQueueReset(s_app_ev);
-            xSemaphoreGive(s_call_done);
+            xSemaphoreGive(s_release_done);
             break;
         case CMD_RESTORE:                   /* a new network failed or was given up: the saved one again */
-            if (s_espnow_only) break;
+            if (wifi_blocked()) break;
             s_save = false;
             if (!file_load()) s_ssid[0] = s_pass[0] = 0;
             s_want = s_ssid[0] != 0;
@@ -589,7 +724,7 @@ static void net_task(void *arg)
             }
             break;
         case CMD_FORGET:
-            if (s_espnow_only) break;
+            if (wifi_blocked()) break;
             s_want = false;
             s_ssid[0] = s_pass[0] = 0;
             creds_save(false);
@@ -598,7 +733,7 @@ static void net_task(void *arg)
                 esp_wifi_stop();
                 esp_wifi_restore();     /* and whatever the C6 saved for itself, or it rejoins at boot */
                 esp_wifi_set_mode(WIFI_MODE_STA);
-                wifi_start();
+                if (resume_driver() != ESP_OK) break;
             }
             s_state = s_started ? LX_NET_IDLE : LX_NET_OFF;
             break;
@@ -607,10 +742,7 @@ static void net_task(void *arg)
             break;
         case CMD_C6_UPDATE:
             if (!radio_start()) break;
-            if (s_paused) {
-                s_paused = false;
-                wifi_start();
-            }
+            if (s_paused && resume_driver() != ESP_OK) break;
             esp_wifi_disconnect();          /* the link carries only the update now */
             lx_c6_update(s_c6_path);        /* restarts the board when it worked */
             if (s_want) {
@@ -628,9 +760,7 @@ static void net_task(void *arg)
             }
             break;
         case CMD_RESUME:
-            if (s_paused) {
-                s_paused = false;
-                wifi_start();
+            if (s_paused && resume_driver() == ESP_OK) {
                 if (s_want) {
                     s_retries = 0;
                     s_state = LX_NET_CONNECTING;
@@ -675,8 +805,9 @@ esp_err_t lx_net_init(void)
     s_app_ev = xQueueCreate(16, sizeof(lx_net_app_event_t));
     s_call_lock = xSemaphoreCreateMutex();
     s_call_done = xSemaphoreCreateBinary();
+    s_release_done = xSemaphoreCreateBinary();
     const esp_timer_create_args_t ta = { .callback = retry_fire, .name = "lx_net_retry" };
-    if (!s_q || !s_app_ev || !s_call_lock || !s_call_done || esp_timer_create(&ta, &s_retry_timer) != ESP_OK)
+    if (!s_q || !s_app_ev || !s_call_lock || !s_call_done || !s_release_done || esp_timer_create(&ta, &s_retry_timer) != ESP_OK)
         return ESP_ERR_NO_MEM;
     if (xTaskCreatePinnedToCore(net_task, "lx_net", TASK_STACK, NULL, 4, NULL, 1) != pdPASS)
         return ESP_ERR_NO_MEM;
@@ -699,29 +830,44 @@ const char *lx_net_ip(void)
 }
 
 bool lx_net_espnow_only(void) { return s_espnow_only; }
-bool lx_net_espnow_next_boot(void) { return s_espnow_next; }
+bool lx_net_mode_pending(void) { return s_mode_request != 0; }
+esp_err_t lx_net_mode_error(void) { return (esp_err_t)atomic_load(&s_mode_error); }
 
-esp_err_t lx_net_set_espnow_only(bool enabled)
+/* The request is accepted here; the result is reported after the task finishes. */
+static esp_err_t request_mode(bool enabled, bool app)
 {
-    nvs_handle_t h;
-    esp_err_t err = nvs_open(NS, NVS_READWRITE, &h);
-    if (err != ESP_OK) return err;
-    err = nvs_set_u8(h, "espnow_only", enabled);
-    if (err == ESP_OK) err = nvs_commit(h);
-    nvs_close(h);
-    if (err == ESP_OK) s_espnow_next = enabled;
-    return err;
+    if (!s_q) return ESP_ERR_INVALID_STATE;
+    if (s_mode_request) return ESP_ERR_INVALID_STATE;
+    if (s_espnow_only == enabled) { atomic_store(&s_mode_error, ESP_OK); return ESP_OK; }
+    if (lx_net_diag_busy()) return ESP_ERR_INVALID_STATE;
+    int expected = 0;
+    if (!atomic_compare_exchange_strong(&s_mode_request, &expected, (enabled ? 2 : 1) | (app ? 4 : 0)))
+        return ESP_ERR_INVALID_STATE;
+    atomic_store(&s_mode_error, ESP_OK);
+    if (app) s_app_mode_used = true;
+    cmd_t c = CMD_MODE;
+    if (xQueueSend(s_q, &c, 0) != pdTRUE) {
+        atomic_store(&s_mode_error, ESP_ERR_TIMEOUT);
+        atomic_store(&s_mode_request, 0);
+        return ESP_ERR_TIMEOUT;
+    }
+    return ESP_OK;
 }
+
+esp_err_t lx_net_set_espnow_only(bool enabled) { return request_mode(enabled, false); }
+esp_err_t lx_net_app_set_espnow_only(bool enabled) { return request_mode(enabled, true); }
 
 void lx_net_scan(void)
 {
-    if (s_espnow_only) { s_ap_count = 0; return; }
+    if (wifi_blocked()) { s_ap_count = 0; return; }
     s_ap_count = -1;
-    post(CMD_SCAN);
+    cmd_t c = CMD_SCAN;
+    if (!s_q || xQueueSend(s_q, &c, 0) != pdTRUE) s_ap_count = 0;
 }
 
 int lx_net_scan_results(lx_net_ap_t *out, int max)
 {
+    if (wifi_blocked()) return 0;
     int n = s_ap_count;
     if (n < 0) return -1;
     if (n > max) n = max;
@@ -731,7 +877,7 @@ int lx_net_scan_results(lx_net_ap_t *out, int max)
 
 void lx_net_connect(const char *ssid, const char *password)
 {
-    if (s_espnow_only) return;
+    if (wifi_blocked()) return;
     snprintf(s_ssid, sizeof(s_ssid), "%s", ssid);
     snprintf(s_pass, sizeof(s_pass), "%s", password ? password : "");
     s_save = true;
@@ -739,9 +885,9 @@ void lx_net_connect(const char *ssid, const char *password)
     post(CMD_CONNECT);
 }
 
-void lx_net_restore(void) { post(CMD_RESTORE); }
+void lx_net_restore(void) { if (!wifi_blocked()) post(CMD_RESTORE); }
 
-void lx_net_forget(void)      { post(CMD_FORGET); }
+void lx_net_forget(void)      { if (!wifi_blocked()) post(CMD_FORGET); }
 void lx_net_c6_refresh(void)  { post(CMD_C6_INFO); }
 
 void lx_net_c6_update(const char *path)
@@ -783,14 +929,20 @@ esp_err_t lx_net_radio_up(volatile bool *abort) { return s_started ? ESP_OK : ca
 
 void lx_net_app_release(void)
 {
-    if (s_app) call(CMD_APP_RELEASE, NULL);
+    if (!s_q || (!s_app_mode_used && !s_app)) return;
+    /* Dedicated acknowledgement: an aborted NET call can leave a late
+     * s_call_done signal. Never let it satisfy the release barrier. */
+    cmd_t c = CMD_APP_RELEASE;
+    if (xQueueSend(s_q, &c, pdMS_TO_TICKS(30000)) != pdTRUE ||
+        xSemaphoreTake(s_release_done, pdMS_TO_TICKS(30000)) != pdTRUE)
+        ESP_LOGE(TAG, "network teardown timed out");
 }
 
 bool lx_net_joining(void) { return s_want; }
 
 esp_err_t lx_net_app_join(const char *ssid, const char *password, volatile bool *abort)
 {
-    if (s_espnow_only) return ESP_ERR_NOT_SUPPORTED;
+    if (wifi_blocked()) return ESP_ERR_NOT_SUPPORTED;
     copy_field(s_app_ssid, sizeof(s_app_ssid), ssid);
     copy_field(s_app_pass, sizeof(s_app_pass), password ? password : "");
     return call(CMD_APP_JOIN, abort);
@@ -804,7 +956,7 @@ bool lx_net_app_event(lx_net_app_event_t *out)
 esp_err_t lx_net_ap_start(const char *ssid, const char *password, uint8_t channel, uint8_t max_clients,
                           volatile bool *abort)
 {
-    if (s_espnow_only) return ESP_ERR_NOT_SUPPORTED;
+    if (wifi_blocked()) return ESP_ERR_NOT_SUPPORTED;
     copy_field(s_ap_req.ssid, sizeof(s_ap_req.ssid), ssid);
     copy_field(s_ap_req.pass, sizeof(s_ap_req.pass), password ? password : "");
     s_ap_req.channel = channel;
@@ -958,7 +1110,7 @@ static void diag_tcp(const char *label, uint32_t addr, int port, const char *req
 static void diag_task(void *arg)
 {
     s_diag[0] = 0;
-    if (!s_started || s_paused) {       /* Wi-Fi calls on a stopped radio crash */
+    if (wifi_blocked() || !s_started || s_paused) {       /* Wi-Fi calls on a stopped radio crash */
         diag("state %d: radio off (no saved network and no scan yet, or an app is running)\ndone\n", (int)s_state);
         s_diag_busy = false;
         vTaskDelete(NULL);
@@ -1000,7 +1152,7 @@ static void diag_task(void *arg)
     uint32_t one = ESP_IP4TOADDR(1, 1, 1, 1);
     diag_ping("gateway", ip.gw.addr);
     if ((int)arg != 1) {
-        if ((int)arg == 3 && !s_espnow_only) {
+        if ((int)arg == 3 && !wifi_blocked()) {
             uint16_t n = 12;
             wifi_ap_record_t *rec = calloc(n, sizeof(*rec));
             if (rec && esp_wifi_scan_start(NULL, true) == ESP_OK) {
@@ -1035,7 +1187,7 @@ static void diag_task(void *arg)
 
 void lx_net_diag_start(int mode)
 {
-    if (s_diag_busy) return;
+    if (s_diag_busy || wifi_blocked()) return;
     s_diag_busy = true;
     s_diag[0] = 0;
     if (xTaskCreate(diag_task, "lx_netdiag", 6144, (void *)mode, 3, NULL) != pdPASS) s_diag_busy = false;
