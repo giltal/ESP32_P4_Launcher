@@ -51,6 +51,11 @@ static size_t s_tmp_size;
 static uint8_t *s_yuv;                     /* lx_comp_blit_yuv: the frame in the PPA's YUV420 layout */
 static size_t s_yuv_size;
 static SemaphoreHandle_t s_yuv_lock;      /* s_yuv: taken before s_lock, never inside it */
+/* s_surface and its buffers for lx_comp_buffer_room (the JPEG decoder asks it before every decode).
+ * Not s_lock: the present worker holds that through a whole PPA copy (~22 ms for 1024x600), so the
+ * app's next decode waited for the copy of the last picture instead of running beside it. Taken
+ * inside s_lock where the surface changes, alone in lx_comp_buffer_room: never around anything else. */
+static SemaphoreHandle_t s_room_lock;
 #define STRIP_BYTES 16384
 static uint8_t *s_strip[2];                /* blit_yuv at scale 1: strips of packed rows (internal RAM) */
 static ppa_client_handle_t s_srm_strip;    /* their SRM, not blocking: the next strip is packed meanwhile */
@@ -165,6 +170,7 @@ esp_err_t lx_comp_init(void)
     if (err != ESP_OK) return err;
     s_lock = xSemaphoreCreateMutex();
     s_yuv_lock = xSemaphoreCreateMutex();
+    s_room_lock = xSemaphoreCreateMutex();
     s_go = xSemaphoreCreateBinary();
     SemaphoreHandle_t idle = xSemaphoreCreateBinary();
     if (s_go && idle) {
@@ -261,7 +267,9 @@ lx_surface_t *lx_comp_surface_create(int w, int h, lx_scale_t scale, int buffers
     }
     layout(s);
     memset(s_fb_clean, 0, sizeof(s_fb_clean));
+    xSemaphoreTake(s_room_lock, portMAX_DELAY);
     s_surface = s;
+    xSemaphoreGive(s_room_lock);
     ESP_LOGI(TAG, "surface %dx%d x%d -> %dx%d at %d,%d (scale %.4g x %.4g)", w, h, buffers,
              s->dst.w, s->dst.h, s->dst.x, s->dst.y, s->sx, s->sy);
 out:
@@ -287,9 +295,11 @@ static void destroy_locked(lx_surface_t *s)
                  (unsigned long)s->frames, (s->frames - 1) * 1e6 / (dt ? dt : 1),
                  s->t_ppa / 1000.0 / s->frames, s->t_wait / 1000.0 / s->frames);
     }
+    xSemaphoreTake(s_room_lock, portMAX_DELAY);
+    if (s == s_surface) s_surface = NULL;
+    xSemaphoreGive(s_room_lock);
     for (int i = 0; i < s->nbuf; i++) heap_caps_free(s->buf[i]);
     heap_caps_free(s);
-    if (s == s_surface) s_surface = NULL;
 }
 
 void lx_comp_surface_destroy(lx_surface_t *s)
@@ -318,8 +328,8 @@ size_t lx_comp_buffer_room(const void *p, size_t *visible)
 {
     size_t room = 0, seen = 0;
     if (visible) *visible = 0;
-    if (!s_lock || !p) return 0;
-    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (!s_room_lock || !p) return 0;
+    xSemaphoreTake(s_room_lock, portMAX_DELAY);
     lx_surface_t *s = s_surface;
     for (int i = 0; s && i < s->nbuf; i++) {
         uintptr_t b = (uintptr_t)s->buf[i], q = (uintptr_t)p, pic = (size_t)s->w * s->h * 2;
@@ -329,7 +339,7 @@ size_t lx_comp_buffer_room(const void *p, size_t *visible)
             break;
         }
     }
-    xSemaphoreGive(s_lock);
+    xSemaphoreGive(s_room_lock);
     if (visible) *visible = seen;
     return room;
 }
