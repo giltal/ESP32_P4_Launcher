@@ -86,6 +86,7 @@ typedef struct {
 
 static EXT_RAM_BSS_ATTR usb_disk_t s_disks[LX_USBDISK_MAX_DEVICES];
 static uint8_t s_waiting[8];
+static bool s_waiting_returned[sizeof(s_waiting)]; /* retain app-return provenance while queued */
 static uint8_t s_lent[LX_USBDISK_MAX_DEVICES];   /* addresses lent to an app (0 = none) */
 static volatile uint32_t s_gen;
 
@@ -803,13 +804,14 @@ static int free_slot(void)
     return -1;
 }
 
-static bool take_device(uint8_t addr)
+static bool take_device(uint8_t addr, bool returned)
 {
     int index = free_slot();
     if (index < 0) return false;
     usb_disk_t *u = &s_disks[index];
     msc_host_device_handle_t dev;
-    esp_err_t e = msc_host_install_device(addr, &dev);
+    esp_err_t e = returned ? msc_host_install_device_after_lend(addr, &dev)
+                           : msc_host_install_device(addr, &dev);
     if (e != ESP_OK) {
         ESP_LOGD(TAG, "device %u: %s", addr, esp_err_to_name(e));   /* not mass storage, or gone */
         return true;                 /* non-MSC device: don't keep retrying it */
@@ -891,19 +893,23 @@ static void next_waiting(void)
     for (int i = 0; i < (int)sizeof(s_waiting) && free_slot() >= 0; i++) {
         uint8_t a = s_waiting[i];
         if (!a) continue;
+        bool returned = s_waiting_returned[i];
         s_waiting[i] = 0;
-        take_device(a);
+        s_waiting_returned[i] = false;
+        take_device(a, returned);
     }
 }
 
-static void wait_for_turn(uint8_t addr)
+static void wait_for_turn(uint8_t addr, bool returned)
 {
     for (int i = 0; i < LX_USBDISK_MAX_DEVICES; ++i)
         if (s_disks[i].addr == addr) return;
-    for (int i = 0; i < (int)sizeof(s_waiting); i++) if (s_waiting[i] == addr) return;
+    for (int i = 0; i < (int)sizeof(s_waiting); i++)
+        if (s_waiting[i] == addr) { s_waiting_returned[i] = returned; return; }
     for (int i = 0; i < (int)sizeof(s_waiting); i++)
         if (!s_waiting[i]) {
             s_waiting[i] = addr;
+            s_waiting_returned[i] = returned;
             ESP_LOGI(TAG, "device %u waits for an available USB volume slot", addr);
             return;
         }
@@ -965,8 +971,11 @@ static void disk_task(void *arg)
         case EV_CONNECTED:
             for (unsigned i = 0; i < LX_USBDISK_MAX_DEVICES; ++i)
                 if (s_lent[i] == ev.addr) s_lent[i] = 0;          /* a new device at that address */
-            if (free_slot() >= 0) take_device(ev.addr);
-            else wait_for_turn(ev.addr);
+            /* A real new enumeration supersedes any queued return at the reused address. */
+            for (int i = 0; i < (int)sizeof(s_waiting); i++)
+                if (s_waiting[i] == ev.addr) { s_waiting[i] = 0; s_waiting_returned[i] = false; }
+            if (free_slot() >= 0) take_device(ev.addr, false);
+            else wait_for_turn(ev.addr, false);
             break;
         case EV_DISCONNECTED:
             for (unsigned i = 0; i < LX_USBDISK_MAX_DEVICES; ++i)
@@ -1011,8 +1020,8 @@ static void disk_task(void *arg)
                 const uint8_t addr = s_lent[k];
                 s_lent[k] = 0;
                 ESP_LOGI(TAG, "taking back the drive at address %u", addr);
-                if (free_slot() >= 0) take_device(addr);     /* unplugged meanwhile: install fails */
-                else wait_for_turn(addr);
+                if (free_slot() >= 0) take_device(addr, true); /* unplugged meanwhile: install fails */
+                else wait_for_turn(addr, true);
             }
             break;
         }

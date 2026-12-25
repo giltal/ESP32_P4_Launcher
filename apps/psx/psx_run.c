@@ -28,6 +28,7 @@
 
 #include "papp/papp.h"
 #include "libretro.h"
+#include "psx_optical.h"
 #include "odroid_audio.h"
 #include "odroid_display.h"
 #include "odroid_input.h"
@@ -55,6 +56,7 @@ extern void *psx_code_ptr;
 /* ── libretro callbacks ────────────────────────────────────────────────── */
 
 static const struct retro_core_option_v2_definition *s_core_options;
+static bool s_optical;
 static bool s_drc = true;
 static bool s_hires;                                    /* SAVE_DIR/hires */
 
@@ -119,6 +121,9 @@ static bool environment(unsigned cmd, void *data)
         if (!strcmp(v->key, "pcsx_rearmed_scale_hires")) {    /* SAVE_DIR/hires = full-size high-res frames */
             v->value = s_hires ? "disabled" : "enabled";
             return true;
+        }
+        if (s_optical && !strcmp(v->key, "pcsx_rearmed_memcard1")) {
+            v->value = "libretro"; return true;
         }
         for (size_t i = 0; i < sizeof(s_options) / sizeof(s_options[0]); i++)
             if (!strcmp(v->key, s_options[i].key)) {
@@ -288,14 +293,14 @@ static bool state_load(void)
 static bool state_exists(void)
 {
     struct stat st;
-    return stat(s_state, &st) == 0;
+    return !s_optical && stat(s_state, &st) == 0;
 }
 
 /* ── Main loop ─────────────────────────────────────────────────────────── */
 
 static void quit(void)
 {
-    srm_flush();
+    if (!s_optical) srm_flush();
     free(s_srm_copy);
     s_srm_copy = NULL;
     retro_unload_game();
@@ -308,9 +313,9 @@ static void menu(void)
     const char *note = NULL;
     for (;;) {
         switch (odroid_emu_menu(note, state_exists() ? EMU_MENU_HAS_SAVE : 0)) {
-        case EMU_MENU_SAVE:    note = state_save() ? "saved" : "save failed"; continue;
-        case EMU_MENU_DELETE:  note = remove(s_state) == 0 ? "save deleted" : "delete failed"; continue;
-        case EMU_MENU_LOAD:    state_load(); return;
+        case EMU_MENU_SAVE:    note = s_optical ? "RAM saves only for physical CDs" : state_save() ? "saved" : "save failed"; continue;
+        case EMU_MENU_DELETE:  note = s_optical ? "No stored disc save" : remove(s_state) == 0 ? "save deleted" : "delete failed"; continue;
+        case EMU_MENU_LOAD:    if (!s_optical) state_load(); return;
         case EMU_MENU_RESTART: retro_reset(); return;
         case EMU_MENU_EXIT:    quit(); return;
         default:               return;
@@ -335,7 +340,9 @@ void psx_run(const char *disc)
     uint8_t regs_block[REGS_LOW + REGS_ROOM + 64] __attribute__((aligned(64)));
     memset(regs_block, 0, sizeof(regs_block));
     psx_regs_place(regs_block + REGS_LOW);
-    save_paths(disc);
+    s_optical = !strcmp(disc,PSX_OPTICAL_PATH);
+    if (!s_optical) save_paths(disc);
+    else papp_log("PSX optical: RAM memory card only, no save files\n");
     psx_nojit = file_exists(SAVE_DIR "/nojit");
     psx_gpu_thread_off = file_exists(SAVE_DIR "/nogputhread");
     s_hires = file_exists(SAVE_DIR "/hires");
@@ -369,6 +376,7 @@ void psx_run(const char *disc)
     if (!retro_load_game(&info)) {
         papp_log("PSX: cannot load %s\n", disc);
         retro_deinit();
+        if (s_optical) papp_ui_message("Physical CD", "Cannot read or boot disc. Check drive and media.");
         app_return_to_launcher();
         return;
     }
@@ -378,17 +386,21 @@ void psx_run(const char *disc)
     papp_log("PSX: loaded in %d ms, %.2f Hz, audio %d Hz; JIT code %u KB%s; PSRAM free %u KB\n",
              (int)((papp_time_us() - t0) / 1000), av.timing.fps, (int)av.timing.sample_rate, psx_code_bytes / 1024,
              psx_code_bytes ? "" : " (none: interpreter)", (unsigned)(papp_mem_free_size(PAPP_MEM_LARGE) >> 10));
-    srm_load();
-    if (odroid_settings_StartAction_get() == ODROID_START_ACTION_RESTART && !state_load())
+    if (!s_optical) srm_load();
+    if (!s_optical && odroid_settings_StartAction_get() == ODROID_START_ACTION_RESTART && !state_load())
         papp_log("PSX: no save state to resume\n");
 
     odroid_audio_init((int)av.timing.sample_rate);
-    if (file_exists(SAVE_DIR "/prof")) psx_prof_start(psx_code_ptr, psx_code_bytes);
+    if (!s_optical && file_exists(SAVE_DIR "/prof")) psx_prof_start(psx_code_ptr, psx_code_bytes);
     int64_t stat_t = papp_time_us(), srm_t = stat_t;
     int stat_frames = 0;
     uint32_t last_wait = psx_gpu_wait_us;
     for (;;) {
         if (papp_exit_requested()) quit();
+        if (s_optical && psx_optical_failed()) {
+            papp_ui_message("Physical CD", "Disc read failed or changed. Reopen to retry.");
+            quit();
+        }
         odroid_gamepad_state pad;
         odroid_input_gamepad_read(&pad);
         if (pad.values[ODROID_INPUT_MENU]) { menu(); continue; }
@@ -441,7 +453,7 @@ void psx_run(const char *disc)
         }
         if (now - srm_t >= 3000000) {
             srm_t = now;
-            srm_flush();
+            if (!s_optical) srm_flush();
         }
     }
 }

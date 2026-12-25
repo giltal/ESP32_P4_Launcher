@@ -233,14 +233,35 @@ static bool free_dev(papp_usb_dev_t *d)
     for (int i = 0; i < PIPES; i++) {
         pipe_t *p = &d->pipe[i];
         if (p->inflight && d->h && !abandon(d, p)) return false; /* keep callback state/buffer alive */
-        if (p->t) { usb_host_transfer_free(p->t); p->t = NULL; }
+        if (p->t) {
+            esp_err_t e = usb_host_transfer_free(p->t);
+            if (e != ESP_OK) {
+                ESP_LOGE(TAG, "USB endpoint 0x%02x transfer remains allocated: %s",
+                         p->ep, esp_err_to_name(e));
+                return false;                  /* keep the device and callback state alive */
+            }
+            p->t = NULL;
+        }
         if (p->done) { vSemaphoreDelete(p->done); p->done = NULL; }
         if (p->busy) { vSemaphoreDelete(p->busy); p->busy = NULL; }
     }
     if (d->h) {
-        for (int i = 0; i < 16; i++)
-            if (d->claimed & (1u << i)) usb_host_interface_release(s_client, d->h, (uint8_t)i);
-        usb_host_device_close(s_client, d->h);
+        for (int i = 0; i < 16; i++) {
+            if (!(d->claimed & (1u << i))) continue;
+            esp_err_t e = usb_host_interface_release(s_client, d->h, (uint8_t)i);
+            if (e != ESP_OK && e != ESP_ERR_NOT_FOUND) {
+                ESP_LOGE(TAG, "USB interface %d remains claimed at address %u: %s",
+                         i, d->addr, esp_err_to_name(e));
+                return false;                  /* do not let lx_usbdisk reclaim live endpoints */
+            }
+            d->claimed &= ~(1u << i);
+        }
+        esp_err_t e = usb_host_device_close(s_client, d->h);
+        if (e != ESP_OK) {
+            ESP_LOGE(TAG, "USB device %u remains open: %s", d->addr, esp_err_to_name(e));
+            return false;
+        }
+        d->h = NULL;
     }
     if (d->lock) { vSemaphoreDelete(d->lock); d->lock = NULL; }
     memset(d, 0, sizeof(*d));
@@ -796,16 +817,21 @@ bool lx_svc_usbh_iso_stop(papp_usb_dev_t *d)
 int lx_svc_usbh_end_run(void)
 {
     int n = 0;
+    bool cleanup_complete = true;
     if (!s_lock) return 0;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     for (int i = 0; i < PAPP_USBH_MAX_DEVS; i++)
         if (s_devs[i].used) {
             s_devs[i].closing = true;
             if (free_dev(&s_devs[i])) n++;             /* app threads are gone; bound any transfer they left */
-            else ESP_LOGE(TAG, "USB device %u retained to avoid freeing an active transfer", s_devs[i].addr);
+            else {
+                cleanup_complete = false;
+                ESP_LOGE(TAG, "USB device %u retained because USB ownership cleanup is incomplete",
+                         s_devs[i].addr);
+            }
         }
     xSemaphoreGive(s_lock);
     if (n) ESP_LOGI(TAG, "closed %d USB device%s the app left open", n, n == 1 ? "" : "s");
-    lx_usbdisk_return_lent();                         /* drives lent to the app go back */
+    if (cleanup_complete) lx_usbdisk_return_lent();    /* only reclaim drives after app USB handles close */
     return n;
 }

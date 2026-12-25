@@ -596,7 +596,31 @@ esp_err_t msc_host_uninstall(void)
     return ESP_OK;
 }
 
-esp_err_t msc_host_install_device(uint8_t device_address, msc_host_device_handle_t *msc_device_handle)
+/* On return from an app, the just-claimed bulk pipes have not sent any data:
+ * the P4 HCD allocates them with saved_pid=0 (DATA0), while the device may
+ * retain the app's previous toggle. A BOT reset alone preserves toggles.
+ * Reset the selected SFF-8020i BOT interface, then CLEAR_FEATURE on both
+ * device endpoints so both sides start DATA0. No host pipe halt/flush is
+ * needed for newly allocated, unused bulk pipes. Never use this after a
+ * failed data transfer or as an optical-media read retry. */
+#if CONFIG_IDF_TARGET_ESP32P4
+static esp_err_t msc_sync_returned_optical(msc_device_t *device)
+{
+    MSC_RETURN_ON_ERROR(msc_mass_reset(device));
+    vTaskDelay(pdMS_TO_TICKS(10));
+    const uint8_t endpoints[] = {device->config.bulk_in_ep, device->config.bulk_out_ep};
+    for (unsigned i = 0; i < sizeof(endpoints); ++i) {
+        USB_SETUP_PACKET_INIT_CLEAR_FEATURE_EP((usb_setup_packet_t *)device->xfer->data_buffer,
+                                                endpoints[i]);
+        MSC_RETURN_ON_ERROR(msc_control_transfer(device, USB_SETUP_PACKET_SIZE));
+    }
+    return ESP_OK;
+}
+
+#endif
+
+static esp_err_t msc_install_device(uint8_t device_address, msc_host_device_handle_t *msc_device_handle,
+                                    bool returned)
 {
     esp_err_t ret;
     uint32_t block_size, block_count;
@@ -620,6 +644,22 @@ esp_err_t msc_host_install_device(uint8_t device_address, msc_host_device_handle
                            s_msc_driver->client_handle,
                            msc_device->handle,
                            msc_device->config.iface_num, 0) );
+
+#if CONFIG_IDF_TARGET_ESP32P4
+    if (returned && msc_device->config.subclass == SFF8020I_COMMAND_SET &&
+        msc_device->config.protocol == BULK_ONLY_TRANSFER) {
+        ret = msc_sync_returned_optical(msc_device);
+        if (ret != ESP_OK) {
+            ESP_LOGW(TAG, "MSC addr %u returned optical transport sync failed: %s",
+                     device_address, esp_err_to_name(ret));
+            goto fail;                  /* no INQUIRY on a failed handoff */
+        }
+        ESP_LOGI(TAG, "MSC addr %u returned optical BOT synchronized", device_address);
+    }
+
+#else
+    (void)returned;
+#endif
 
     ESP_LOGI(TAG, "MSC addr %u iface %u subclass 0x%02x protocol 0x%02x: INQUIRY",
              device_address, msc_device->config.iface_num,
@@ -678,6 +718,16 @@ esp_err_t msc_host_install_device(uint8_t device_address, msc_host_device_handle
 fail:
     msc_deinit_device(msc_device, true);
     return ret;
+}
+
+esp_err_t msc_host_install_device(uint8_t device_address, msc_host_device_handle_t *msc_device_handle)
+{
+    return msc_install_device(device_address, msc_device_handle, false);
+}
+
+esp_err_t msc_host_install_device_after_lend(uint8_t device_address, msc_host_device_handle_t *msc_device_handle)
+{
+    return msc_install_device(device_address, msc_device_handle, true);
 }
 
 esp_err_t msc_host_uninstall_device(msc_host_device_handle_t device)
