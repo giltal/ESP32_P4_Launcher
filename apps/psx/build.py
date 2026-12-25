@@ -17,7 +17,7 @@ from emubuild import build_emu, papp_build  # noqa: E402
 CORE = os.path.join(HERE, "core")
 C = "core/"
 LPC = C + "libpcsxcore/"
-SRCS = ["../psx_run.c", "../psx_platform.c", "../psx_threads.c", "../psx_prof.c"] + [LPC + f for f in (
+SRCS = ["../psx_optical.c", "../psx_optical_rcdrom.c", "../psx_run.c", "../psx_platform.c", "../psx_threads.c", "../psx_prof.c"] + [LPC + f for f in (
     "cdriso.c", "cdrom.c", "cdrom-async.c", "cheat.c", "database.c", "decode_xa.c", "mdec.c", "misc.c",
     "plugins.c", "ppf.c", "psxbios.c", "psxcommon.c", "psxcounters.c", "psxdma.c", "psxhw.c",
     "psxinterpreter.c", "psxmem.c", "psxevents.c", "r3000a.c", "sio.c", "gpu.c", "pad.c", "gte.c",
@@ -43,7 +43,7 @@ DEFS = ["HAVE_LIBRETRO", "HAVE_NO_LANGEXTRA", "NO_FRONTEND", "NO_DYLIB", "GPU_UN
         "P_HAVE_POSIX_MEMALIGN=0", "DISABLE_MEM_LUTS=0", "PCSX_VRAM_STRIDE=1056", "NDEBUG",
         "RV32REC", "RV32REC_CODE_KB=" + os.environ.get("PSX_CODE_KB", "4096"),
         "GTE_CTC2_HOOK=rv32rec_gte_ctc2", "PCSX_CPU0_STACK_REGS", "USE_ASYNC_GPU", "PSX_PAPP",
-        "PCSX_VRAM_COPY48", "HAVE_CHD", "Z7_ST", "ZSTD_DISABLE_ASM"]
+        "PCSX_VRAM_COPY48", "HAVE_CHD", "HAVE_CDROM", "USE_ASYNC_CDROM", "PSX_OPTICAL_CD", "Z7_ST", "ZSTD_DISABLE_ASM"]
 
 PER_FILE = {
     C + "deps/libchdr/deps/miniz-3.1.2/miniz.c": ["-DMINIZ_NO_STDIO", "-DMINIZ_NO_DEFLATE_APIS",

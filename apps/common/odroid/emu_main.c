@@ -56,6 +56,16 @@ int main(int argc, char **argv)
         strncpy(rom, argv[1], sizeof(rom) - 1);
         resume = argc > 2 && strcmp(argv[2], "resume") == 0;
     } else {
+#ifdef PSX_OPTICAL_CD
+        static const char *const source_menu[] = {
+            "Open image file", "Play physical CD (RAM saves only)", "Exit"
+        };
+        int pick = papp_ui_menu(EMU_NAME, source_menu, 3, 0);
+        if (pick < 0 || pick == 2) return 0;
+        if (pick == 1) {
+            strcpy(rom, "cdrom://usb");
+        } else {
+#endif
         papp_pick_cfg_t cfg = {
             .title = EMU_NAME,
             .root = EMU_ROOT,
@@ -71,6 +81,9 @@ int main(int argc, char **argv)
         if (act == PAPP_PICK_CANCEL) return 0;
         strncpy(rom, r.path, sizeof(rom) - 1);
         resume = act == PAPP_PICK_RESUME;
+#ifdef PSX_OPTICAL_CD
+        }
+#endif
     }
     papp_log("%s: %s%s\n", EMU_NAME, rom, resume ? " (resume)" : "");
     odroid_settings_RomFilePath_set(rom);

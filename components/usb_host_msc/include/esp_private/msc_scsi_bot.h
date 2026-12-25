@@ -22,6 +22,12 @@ typedef struct {
     uint8_t code_q;
 } scsi_sense_data_t;
 
+/* Install only a drive returned by lx_usbdisk's app-lending lifecycle, after
+ * app USB handles have been released. SFF-8020i BOT optical interfaces get
+ * a one-shot transport resync before first INQUIRY; ordinary enumeration and
+ * other subclasses are unchanged. Any resync error aborts the installation. */
+esp_err_t msc_host_install_device_after_lend(uint8_t device_address, msc_host_device_handle_t *device);
+
 esp_err_t scsi_cmd_read10(msc_host_device_handle_t device,
                           uint8_t *data,
                           uint32_t sector_address,

@@ -44,7 +44,7 @@ static int  rcdrom_isMediaInserted(void *stream) { return 0; }
 #endif
 
 #include "../frontend/pcsxr-threads.h"
-#ifdef HAVE_LIBRETRO
+#if defined(HAVE_LIBRETRO) && !defined(PSX_OPTICAL_CD)
 #include "retro_timers.h"
 #endif
 
@@ -110,7 +110,7 @@ static void lbacache_do(u32 lba, u32 cdda_bit)
          memcpy(acdrom.buf_cache[i].buf_sub, buf_sub, sizeof(buf_sub));
    }
    slock_unlock(acdrom.buf_lock);
-#ifdef HAVE_LIBRETRO
+#if defined(HAVE_LIBRETRO) && !defined(PSX_OPTICAL_CD)
    if (g_cd_handle)
       retro_sleep(0); // why does the main thread stall without this?
 #endif
@@ -248,6 +248,10 @@ int cdra_open(void)
       g_cd_handle = rcdrom_open(name, &acdrom.total_lba, &acdrom.have_subchannel);
       if (!!g_cd_handle)
          ret = 0;
+#ifdef PSX_OPTICAL_CD
+      else if (!strncmp(name, "cdrom:", 6))
+         return -1; // no image fallback for a failed actual drive
+#endif
    }
 
    // try ISO even if it's cdrom:// as it might work through libretro vfs
