@@ -319,8 +319,6 @@ static papp_file_t *fd_file(int fd)
 
 static const char *open_mode(int flags)
 {
-    if ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL))
-        return (flags & O_ACCMODE) == O_RDWR ? "w+bx" : "wbx";
     switch (flags & O_ACCMODE) {
     case O_RDONLY: return "rb";
     case O_WRONLY: return (flags & O_APPEND) ? "ab" : "wb";
