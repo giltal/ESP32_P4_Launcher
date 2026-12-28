@@ -1,3 +1,6 @@
+#ifdef PAPP2_NATIVE
+#include "recipe_audio_map.h"
+#endif
 /*
  * Recipe's private UI and extraction engine. The PAPP2 host selects a bundled
  * recipe when launched from Tools, or resolves a recipe ID/path passed through
@@ -6,6 +9,7 @@
 #define PAPP_APP_SIDE 1
 #ifdef PAPP2_NATIVE
 #include "native/recipe_services.h"
+#include "arj_extract.h"
 #else
 #include "psram_app.h"
 #endif
@@ -16,6 +20,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #define SCREEN_W 512
@@ -34,6 +39,7 @@
 #define MAX_INCOMING_FILES 32
 #define MAX_IMAGE_BYTES (1024U * 1024U * 1024U)
 #define MAX_FILE_BYTES (512U * 1024U * 1024U)
+#define ARCHIVE_RECIPE_QUEUE_REQUEST "/sd/config/internet_archive_recipe_queue.txt"
 
 #define COL_BG      0x071525
 #define COL_PANEL   0x102844
@@ -58,9 +64,11 @@ typedef struct {
   char format[24];
   char entry[ENTRY_CAP];
   char zip_name[NAME_CAP];
+  char arj_name[NAME_CAP];
   char iso_name[NAME_CAP];
   char download_label[NAME_CAP];
   char archive_url[512];
+  char source_root[PATH_CAP];
   unsigned archive_size;
   char archive_sha256[65];
   bool auto_entry;
@@ -76,6 +84,8 @@ typedef struct {
   int file_count;
   unsigned version;
   char instructions[4096];
+  char game_data_notice[512];
+  bool freeware;
   char folders[MAX_FOLDERS][PATH_CAP];
   int folder_count;
 } recipe_t;
@@ -117,8 +127,10 @@ static lv_obj_t *g_incoming_list;
 static lv_obj_t *g_incoming_buttons[MAX_INCOMING_FILES];
 static lv_obj_t *g_empty_label;
 static lv_obj_t *g_instructions_overlay;
+static lv_obj_t *g_instructions_body;
 static lv_obj_t *g_back_button;
 static bool g_processing_media;
+static int close_instructions_on_host(void *unused);
 
 static size_t text_len(const char *s)
 {
@@ -325,6 +337,16 @@ static bool path_under_roms(const char *path)
   return true;
 }
 
+static bool path_under_usb0(const char *path)
+{
+  if (path == NULL || strncmp(path, "/usb0/", 6) != 0) return false;
+  for (const char *p = path; *p; ++p)
+    if (*p == '\\' || (*p == '/' && p[1] == '/') ||
+        (*p == '.' && (p == path || p[-1] == '/') &&
+         (p[1] == '/' || p[1] == '\0' || (p[1] == '.' && (p[2] == '/' || p[2] == '\0'))))) return false;
+  return true;
+}
+
 static bool download_url_valid(const char *url, unsigned version)
 {
   if (version == 1) return strncmp(url, "https://archive.org/download/", 29) == 0;
@@ -396,6 +418,14 @@ static bool parse_recipe(const char *json, int length)
   g_recipe.version = version;
   if (version == 2) {
     if (!json_get_string(json, length, extract_start, "instructions", g_recipe.instructions, sizeof(g_recipe.instructions))) return false;
+    g_recipe.freeware = json_get_bool(json, length, extract_start, "freeware");
+    (void)json_get_string(json, length, extract_start, "game_data_notice",
+                          g_recipe.game_data_notice, sizeof(g_recipe.game_data_notice));
+    if (g_recipe.game_data_notice[0] == '\0')
+      (void)text_copy(g_recipe.game_data_notice, sizeof(g_recipe.game_data_notice),
+          g_recipe.freeware ?
+          "This title has a freeware release. Please support the original developers when you can." :
+          "Use game data you own or that is authorized for free distribution. If this title is commercial, please purchase it to support its developers.");
     int fs, fe;
     if (json_object_field(json, length, extract_start, "folders", &fs, &fe)) {
       if (json[fs] != '[') return false;
@@ -422,10 +452,16 @@ static bool parse_recipe(const char *json, int length)
     media->auto_entry = json_get_bool(json, item_end, item_start, "auto_entry");
     const bool has_entry = json_get_string(json, item_end, item_start, "entry",
                                            media->entry, sizeof(media->entry));
-    const bool simple = version == 2 && (strcmp(media->format, "download") == 0 || strcmp(media->format, "zip-files") == 0 || strcmp(media->format, "zip-dos-floppy") == 0);
-    if (!simple && media->auto_entry) {
+    const bool mounted_disc = version == 2 && strcmp(media->format, "mounted-disc") == 0;
+    const bool simple = version == 2 && (strcmp(media->format, "download") == 0 || strcmp(media->format, "zip-files") == 0 || strcmp(media->format, "zip-dos-floppy") == 0 || mounted_disc || strcmp(media->format, "arj-files") == 0);
+    const bool cdda = version == 2 && strcmp(media->format,"cd-audio")==0;
+#ifndef PAPP2_NATIVE
+    if (cdda) return false;
+#endif
+    if (cdda && (media->auto_entry || has_entry)) return false;
+    if (!cdda && !simple && media->auto_entry) {
       if (strcmp(media->format, "zip-iso9660") != 0 || has_entry) return false;
-    } else if (!simple && (!has_entry || !relative_path_valid(media->entry))) {
+    } else if (!cdda && !simple && (!has_entry || !relative_path_valid(media->entry))) {
       return false;
     }
     (void)json_get_string(json, item_end, item_start, "zip_name", media->zip_name,
@@ -434,22 +470,34 @@ static bool parse_recipe(const char *json, int length)
     if (media->iso_name[0] != '\0' && (!ends_with_ci(media->iso_name, ".iso") ||
         strchr(media->iso_name, '/') != NULL || strchr(media->iso_name, '\\') != NULL)) return false;
     (void)json_get_string(json, item_end, item_start, "download_label", media->download_label, sizeof(media->download_label));
+    if (strcmp(media->format, "arj-files") == 0 &&
+        (version != 2 || !json_get_string(json, item_end, item_start, "arj_name",
+                                          media->arj_name, sizeof(media->arj_name)) ||
+         !relative_path_valid(media->arj_name) || strchr(media->arj_name, '/') ||
+         (!ends_with_ci(media->arj_name, ".arj") && !ends_with_ci(media->arj_name, ".sow"))))
+      return false;
+    if (mounted_disc) {
+      (void)json_get_string(json, item_end, item_start, "source_root", media->source_root, sizeof(media->source_root));
+      if (media->source_root[0] == '\0') text_copy(media->source_root, sizeof(media->source_root), "/usb0");
+      if (strcmp(media->source_root, "/usb0") != 0 && strcmp(media->source_root, "/usb*") != 0) return false;
+    }
     if (media->zip_name[0] != '\0' &&
         (strchr(media->zip_name, '/') != NULL || strchr(media->zip_name, '\\') != NULL ||
          !ends_with_ci(media->zip_name, ".zip"))) return false;
-    if (!simple && !media->auto_entry &&
+    if (!cdda && !simple && !media->auto_entry &&
         (strcmp(media->format, "zip-iso9660") != 0 || !ends_with_ci(media->entry, ".iso")) &&
         (strcmp(media->format, "zip-cue-bin") != 0 || !ends_with_ci(media->entry, ".cue")))
       return false;
 
-    if (version == 2 && strcmp(media->format, "zip-files") == 0) {
+    if (version == 2 && (strcmp(media->format, "zip-files") == 0 ||
+                         strcmp(media->format, "zip-cue-bin") == 0)) {
       if (!ends_with_ci(media->zip_name, ".zip")) return false;
       int as, ae;
       if (json_object_field(json, item_end, item_start, "archive_url", &as, &ae) &&
           (!json_get_string(json, item_end, item_start, "archive_url", media->archive_url, sizeof(media->archive_url)) ||
-           !download_url_valid(media->archive_url, version) ||
-           !json_get_uint(json, item_end, item_start, "archive_size", &media->archive_size) ||
-           !media->archive_size || media->archive_size > MAX_FILE_BYTES)) return false;
+           !download_url_valid(media->archive_url, version))) return false;
+      (void)json_get_uint(json, item_end, item_start, "archive_size", &media->archive_size);
+      if (media->archive_size > MAX_FILE_BYTES) return false;
       (void)json_get_string(json, item_end, item_start, "archive_sha256", media->archive_sha256, sizeof(media->archive_sha256));
     }
     int files_start, files_end;
@@ -470,19 +518,35 @@ static bool parse_recipe(const char *json, int length)
       int url_start, url_end;
       if (json_object_field(json, file_end, file_start, "url", &url_start, &url_end)) {
         if (!json_get_string(json, file_end, file_start, "url", file->url, sizeof(file->url)) ||
-            !download_url_valid(file->url, version) ||
-            !json_get_uint(json, file_end, file_start, "size", &file->expected_size) ||
-            file->expected_size == 0 || file->expected_size > MAX_FILE_BYTES) return false;
+            !download_url_valid(file->url, version)) return false;
       }
       (void)json_get_uint(json, file_end, file_start, "size", &file->expected_size);
+      if (file->expected_size > MAX_FILE_BYTES) return false;
       (void)json_get_string(json, file_end, file_start, "sha256", file->sha256, sizeof(file->sha256));
+#ifdef PAPP2_NATIVE
+      if (cdda && (!recipe_audio_mapping_valid(file->source,file->target) || file->url[0] || file->expected_size || file->sha256[0] || media->file_count >= 99)) return false;
+#endif
       file->optional = json_get_bool(json, file_end, file_start, "optional");
-      for (int i = 0; i < g_recipe.file_count; ++i)
-        if (strcmp(g_recipe.files[i].target, file->target) == 0) return false;
+      for (int i = 0; i < g_recipe.file_count; ++i) {
+        if (strcmp(g_recipe.files[i].target, file->target) != 0 ||
+            strcmp(g_recipe.files[i].source, file->source) == 0) continue;
+        /* Registered CD and Vertigo may supply the same base file by different
+         * paths. Only allow this across a mounted disc and an ARJ alternative. */
+        bool alternative = false;
+        for (int j = 0; j < g_recipe.media_count; ++j) {
+          const recipe_media_t *prior = &g_recipe.media[j];
+          if (i >= prior->first_file && i < prior->first_file + prior->file_count)
+            alternative = (mounted_disc && strcmp(prior->format, "arj-files") == 0) ||
+                          (strcmp(media->format, "arj-files") == 0 &&
+                           strcmp(prior->format, "mounted-disc") == 0);
+        }
+        if (!alternative) return false;
+      }
       media->file_count++;
       g_recipe.file_count++;
     }
-    if (media->file_count == 0) return false;
+    if (media->file_count == 0 ||
+        (strcmp(media->format, "arj-files") == 0 && media->file_count > 64)) return false;
     g_recipe.media_count++;
   }
   return (g_recipe.media_count > 0 && g_recipe.file_count > 0) || (version == 2 && g_recipe.instructions[0]);
@@ -583,6 +647,34 @@ static bool text_equal_ci(const char *left, const char *right)
   return *left == '\0' && *right == '\0';
 }
 
+static int arj_media_index(const char *name)
+{
+  for (int i = 0; i < g_recipe.media_count; ++i)
+    if (g_recipe.media[i].arj_name[0] && text_equal_ci(name, g_recipe.media[i].arj_name)) return i;
+  return -1;
+}
+
+/* Resolve a wildcard once per action so two mounted volumes are never mixed.
+ * Legacy recipes configured for /usb0 keep using that mount only. */
+static bool mounted_root(const recipe_media_t *media, char *root, size_t cap)
+{
+  if (strcmp(media->source_root, "/usb*") != 0) return text_copy(root, cap, media->source_root);
+  for (char digit = '0'; digit <= '7'; ++digit) {
+    char mount[] = "/usb0";
+    mount[4] = digit;
+    for (int i = 0; i < media->file_count; ++i) {
+      const recipe_file_t *f = &g_recipe.files[media->first_file + i];
+      char path[PATH_CAP];
+      recipe_file_stat_t st = {0};
+      if (join_path(path, sizeof(path), mount, f->source) &&
+          g_svc->file_stat(path, &st) == 0 && !st.is_dir && st.size &&
+          (!f->expected_size || st.size == f->expected_size))
+        return text_copy(root, cap, mount);
+    }
+  }
+  return false;
+}
+
 static int scan_incoming_files(void)
 {
   g_incoming_count = 0;
@@ -593,6 +685,38 @@ static int scan_incoming_files(void)
     text_copy(g_incoming_names[g_incoming_count++], ENTRY_CAP, "Prepare folders / read instructions");
   }
   for (int m = 0; m < g_recipe.media_count; ++m) {
+    recipe_media_t *media = &g_recipe.media[m];
+#ifdef PAPP2_NATIVE
+    if (!strcmp(media->format,"cd-audio") && g_download_rows < MAX_INCOMING_FILES && g_incoming_count < MAX_INCOMING_FILES) {
+      g_download_media[g_download_rows++]=m;
+      text_copy(g_incoming_names[g_incoming_count++], ENTRY_CAP, media->download_label[0]?media->download_label:"Import CD audio tracks");
+      continue;
+    }
+#endif
+    if (strcmp(media->format, "mounted-disc") == 0 && g_svc != NULL &&
+        g_svc->file_stat != NULL && g_download_rows < MAX_INCOMING_FILES &&
+        g_incoming_count < MAX_INCOMING_FILES) {
+      char root[PATH_CAP];
+      if (!mounted_root(media, root, sizeof(root))) continue;
+      bool inserted_disc = false;
+      for (int f = 0; f < media->file_count; ++f) {
+        recipe_file_t *mapping = &g_recipe.files[media->first_file + f];
+        char path[PATH_CAP];
+        recipe_file_stat_t info = {0};
+        if (join_path(path, sizeof(path), root, mapping->source) &&
+            g_svc->file_stat(path, &info) == 0 && !info.is_dir && info.size > 0 &&
+            (mapping->expected_size == 0 || info.size == mapping->expected_size)) {
+          inserted_disc = true;
+          break;
+        }
+      }
+      if (inserted_disc) {
+        g_download_media[g_download_rows++] = m;
+        text_copy(g_incoming_names[g_incoming_count++], ENTRY_CAP,
+                  media->download_label[0] ? media->download_label : "Read files from USB CD-ROM");
+      }
+      continue;
+    }
     bool downloadable = g_recipe.media[m].archive_url[0] != 0;
     for (int f = 0; f < g_recipe.media[m].file_count; ++f)
       if (g_recipe.files[g_recipe.media[m].first_file + f].url[0] != '\0') downloadable = true;
@@ -624,7 +748,7 @@ static int scan_incoming_files(void)
       const char *name = cursor;
       cursor += length + 1;
       if (length == 0 || strchr(name, '/') != NULL ||
-          (!ends_with_ci(name, ".zip") && !ends_with_ci(name, ".iso") &&
+          (!ends_with_ci(name, ".zip") && !ends_with_ci(name, ".iso") && arj_media_index(name) < 0 &&
            !(g_recipe.media_count == 1 && strcmp(g_recipe.media[0].format, "zip-dos-floppy") == 0 &&
              (ends_with_ci(name, ".ima") || ends_with_ci(name, ".img"))))) continue;
       /* ZIPs extracted from a previous attempt are resumable work files, not
@@ -647,6 +771,7 @@ static int scan_incoming_files(void)
 static int incoming_media_index(const char *name)
 {
   if (name == NULL) return -1;
+  if (ends_with_ci(name, ".sow") || ends_with_ci(name, ".arj")) return arj_media_index(name);
   if (ends_with_ci(name, ".zip")) {
     for (int i = 0; i < g_recipe.media_count; ++i)
       if (g_recipe.media[i].zip_name[0] != '\0' &&
@@ -691,9 +816,15 @@ static void incoming_button_event(lv_event_t *event)
   if (lv_event_get_code(event) != LV_EVENT_CLICKED) return;
   const intptr_t item = (intptr_t)lv_event_get_user_data(event);
   if (item < 0) {
-    if (g_svc != NULL && g_svc->log_printf != NULL)
-      g_svc->log_printf("recipe: touchscreen Back clicked\n");
-    g_exit_requested = true;
+    if (g_instructions_overlay != NULL) {
+      if (g_svc != NULL && g_svc->log_printf != NULL)
+        g_svc->log_printf("recipe: instructions Back clicked\n");
+      (void)close_instructions_on_host(NULL);
+    } else {
+      if (g_svc != NULL && g_svc->log_printf != NULL)
+        g_svc->log_printf("recipe: touchscreen Back clicked\n");
+      g_exit_requested = true;
+    }
   } else if (!g_processing_media && item < g_incoming_count) {
     if (g_svc != NULL && g_svc->log_printf != NULL)
       g_svc->log_printf("recipe: touchscreen selected item=%d name=%s\n",
@@ -824,11 +955,15 @@ static int build_ui_on_host(void *unused)
                       g_width, g_height);
   lv_obj_t *screen = lv_display_get_screen_active(g_display);
   lv_obj_remove_style_all(screen);
+  lv_obj_clear_flag(screen, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_SCROLL_ELASTIC |
+                            LV_OBJ_FLAG_SCROLL_MOMENTUM);
   lv_obj_set_style_bg_color(screen, lv_color_hex(COL_BG), LV_PART_MAIN);
   lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, LV_PART_MAIN);
   lv_obj_t *panel = lv_obj_create(screen);
   lv_obj_set_size(panel, g_width - 32, g_height - 32);
   lv_obj_center(panel);
+  lv_obj_clear_flag(panel, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_SCROLL_ELASTIC |
+                           LV_OBJ_FLAG_SCROLL_MOMENTUM);
   lv_obj_set_style_bg_color(panel, lv_color_hex(COL_PANEL), LV_PART_MAIN);
   lv_obj_set_style_bg_opa(panel, LV_OPA_90, LV_PART_MAIN);
   lv_obj_set_style_border_color(panel, lv_color_hex(COL_ACCENT), LV_PART_MAIN);
@@ -864,8 +999,13 @@ static int build_ui_on_host(void *unused)
   lv_obj_set_style_border_color(g_incoming_list, lv_color_hex(0x315776), LV_PART_MAIN);
   lv_obj_set_style_border_width(g_incoming_list, 1, LV_PART_MAIN);
   lv_obj_set_style_pad_all(g_incoming_list, 8, LV_PART_MAIN);
+  lv_obj_add_flag(g_incoming_list, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_scroll_dir(g_incoming_list, LV_DIR_VER);
-  lv_obj_set_scrollbar_mode(g_incoming_list, LV_SCROLLBAR_MODE_AUTO);
+  lv_obj_set_scrollbar_mode(g_incoming_list, LV_SCROLLBAR_MODE_ACTIVE);
+  lv_obj_set_style_width(g_incoming_list, 10, LV_PART_SCROLLBAR);
+  lv_obj_set_style_bg_color(g_incoming_list, lv_color_hex(0x315776), LV_PART_SCROLLBAR);
+  lv_obj_set_style_bg_opa(g_incoming_list, LV_OPA_COVER, LV_PART_SCROLLBAR);
+  lv_obj_set_style_radius(g_incoming_list, 6, LV_PART_SCROLLBAR);
   memset(g_incoming_buttons, 0, sizeof(g_incoming_buttons));
   for (int i = 0; i < g_incoming_count; ++i) {
     lv_obj_t *button = lv_button_create(g_incoming_list);
@@ -880,7 +1020,7 @@ static int build_ui_on_host(void *unused)
     lv_obj_t *label = lv_label_create(button);
     lv_label_set_text(label, g_incoming_names[i]);
     lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(label, g_width - 136);
+  lv_obj_set_width(label, g_width - 144);
     lv_obj_set_style_text_color(label, lv_color_hex(COL_TEXT), LV_PART_MAIN);
     lv_obj_center(label);
     lv_obj_add_event_cb(button, incoming_button_event, LV_EVENT_CLICKED,
@@ -890,6 +1030,8 @@ static int build_ui_on_host(void *unused)
   char empty_text[PATH_CAP + 64] = "No disc images found. Copy .ZIP or .ISO files into:\n";
   text_append(empty_text, sizeof(empty_text), g_recipe.archive_dir);
   lv_label_set_text(g_empty_label, empty_text);
+  lv_obj_set_width(g_empty_label, g_width - 112);
+  lv_label_set_long_mode(g_empty_label, LV_LABEL_LONG_WRAP);
   lv_obj_set_style_text_color(g_empty_label, lv_color_hex(COL_MUTED), LV_PART_MAIN);
   lv_obj_center(g_empty_label);
   g_progress_bar = lv_bar_create(panel);
@@ -921,26 +1063,96 @@ static int show_instructions_on_host(void *unused)
   if (g_instructions_overlay) lv_obj_delete(g_instructions_overlay);
   g_instructions_overlay = lv_obj_create(lv_display_get_screen_active(g_display));
   lv_obj_set_size(g_instructions_overlay, g_width, g_height);
+  lv_obj_remove_style_all(g_instructions_overlay);
   lv_obj_set_style_bg_color(g_instructions_overlay, lv_color_hex(COL_BG), 0);
   lv_obj_set_style_bg_opa(g_instructions_overlay, LV_OPA_COVER, 0);
-  lv_obj_set_scroll_dir(g_instructions_overlay, LV_DIR_VER);
-  lv_obj_t *label=lv_label_create(g_instructions_overlay);
-  lv_obj_set_width(label,g_width-60);
-  lv_label_set_long_mode(label,LV_LABEL_LONG_WRAP);
-  lv_obj_set_style_text_color(label,lv_color_hex(COL_TEXT),0);
-  lv_label_set_text(label,g_recipe.instructions);
-  lv_obj_t *back=lv_button_create(g_instructions_overlay);
-  lv_obj_set_pos(back,g_width-160,0);
-  lv_obj_t *text=lv_label_create(back);lv_label_set_text(text,"BACK");
-  lv_obj_add_event_cb(back,incoming_button_event,LV_EVENT_CLICKED,(void *)(intptr_t)-1);
-  lv_obj_set_y(label,55);
+  lv_obj_clear_flag(g_instructions_overlay, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_SCROLL_ELASTIC |
+                                           LV_OBJ_FLAG_SCROLL_MOMENTUM);
+
+  lv_obj_t *header = lv_obj_create(g_instructions_overlay);
+  lv_obj_remove_style_all(header);
+  lv_obj_set_pos(header, 16, 12);
+  lv_obj_set_size(header, g_width - 32, 56);
+  lv_obj_set_style_bg_color(header, lv_color_hex(COL_PANEL), LV_PART_MAIN);
+  lv_obj_set_style_bg_opa(header, LV_OPA_COVER, LV_PART_MAIN);
+  lv_obj_set_style_border_color(header, lv_color_hex(COL_ACCENT), LV_PART_MAIN);
+  lv_obj_set_style_border_width(header, 1, LV_PART_MAIN);
+  lv_obj_set_style_radius(header, 12, LV_PART_MAIN);
+  lv_obj_t *title = lv_label_create(header);
+  lv_label_set_text(title, "GAME DATA NOTES");
+  lv_obj_set_style_text_color(title, lv_color_hex(COL_ACCENT), LV_PART_MAIN);
+  lv_obj_align(title, LV_ALIGN_LEFT_MID, 16, 0);
+  lv_obj_t *back = lv_button_create(header);
+  lv_obj_set_size(back, 94, 38);
+  lv_obj_align(back, LV_ALIGN_RIGHT_MID, -8, 0);
+  lv_obj_set_style_bg_color(back, lv_color_hex(0x173758), LV_PART_MAIN);
+  lv_obj_set_style_border_color(back, lv_color_hex(COL_ACCENT), LV_PART_MAIN);
+  lv_obj_set_style_border_width(back, 1, LV_PART_MAIN);
+  lv_obj_set_style_radius(back, 10, LV_PART_MAIN);
+  lv_obj_t *back_text = lv_label_create(back);
+  lv_label_set_text(back_text, "BACK");
+  lv_obj_set_style_text_color(back_text, lv_color_hex(COL_TEXT), LV_PART_MAIN);
+  lv_obj_center(back_text);
+  lv_obj_add_event_cb(back, incoming_button_event, LV_EVENT_CLICKED,
+                      (void *)(intptr_t)-1);
+
+  lv_obj_t *notice = lv_obj_create(g_instructions_overlay);
+  lv_obj_remove_style_all(notice);
+  lv_obj_set_pos(notice, 16, 78);
+  lv_obj_set_size(notice, g_width - 32, 68);
+  lv_obj_set_style_bg_color(notice, lv_color_hex(0x173758), LV_PART_MAIN);
+  lv_obj_set_style_bg_opa(notice, LV_OPA_COVER, LV_PART_MAIN);
+  lv_obj_set_style_border_color(notice, lv_color_hex(0x3B6B8E), LV_PART_MAIN);
+  lv_obj_set_style_border_width(notice, 1, LV_PART_MAIN);
+  lv_obj_set_style_radius(notice, 10, LV_PART_MAIN);
+  lv_obj_set_style_pad_hor(notice, 14, LV_PART_MAIN);
+  lv_obj_set_style_pad_ver(notice, 8, LV_PART_MAIN);
+  lv_obj_t *notice_text = lv_label_create(notice);
+  lv_label_set_text(notice_text, g_recipe.game_data_notice);
+  lv_label_set_long_mode(notice_text, LV_LABEL_LONG_WRAP);
+  lv_obj_set_width(notice_text, g_width - 62);
+  lv_obj_set_style_text_color(notice_text, lv_color_hex(COL_TEXT), LV_PART_MAIN);
+  lv_obj_center(notice_text);
+
+  g_instructions_body = lv_obj_create(g_instructions_overlay);
+  lv_obj_remove_style_all(g_instructions_body);
+  lv_obj_set_pos(g_instructions_body, 16, 156);
+  lv_obj_set_size(g_instructions_body, g_width - 32, g_height - 172);
+  lv_obj_set_style_bg_color(g_instructions_body, lv_color_hex(0x081A2B), LV_PART_MAIN);
+  lv_obj_set_style_bg_opa(g_instructions_body, LV_OPA_COVER, LV_PART_MAIN);
+  lv_obj_set_style_border_color(g_instructions_body, lv_color_hex(0x315776), LV_PART_MAIN);
+  lv_obj_set_style_border_width(g_instructions_body, 1, LV_PART_MAIN);
+  lv_obj_set_style_radius(g_instructions_body, 10, LV_PART_MAIN);
+  lv_obj_set_style_pad_all(g_instructions_body, 16, LV_PART_MAIN);
+  lv_obj_add_flag(g_instructions_body, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_scroll_dir(g_instructions_body, LV_DIR_VER);
+  lv_obj_set_scrollbar_mode(g_instructions_body, LV_SCROLLBAR_MODE_ACTIVE);
+  lv_obj_set_style_width(g_instructions_body, 10, LV_PART_SCROLLBAR);
+  lv_obj_set_style_bg_color(g_instructions_body, lv_color_hex(0x315776), LV_PART_SCROLLBAR);
+  lv_obj_set_style_bg_opa(g_instructions_body, LV_OPA_COVER, LV_PART_SCROLLBAR);
+  lv_obj_set_style_radius(g_instructions_body, 6, LV_PART_SCROLLBAR);
+  lv_obj_t *label = lv_label_create(g_instructions_body);
+  lv_obj_set_width(label, g_width - 82);
+  lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+  lv_obj_set_style_text_color(label, lv_color_hex(COL_TEXT), LV_PART_MAIN);
+  lv_label_set_text(label, g_recipe.instructions);
+  lv_obj_clear_flag(label, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+  return 0;
+}
+
+static int close_instructions_on_host(void *unused)
+{
+  (void)unused;
+  if (g_instructions_overlay != NULL) lv_obj_delete(g_instructions_overlay);
+  g_instructions_overlay = NULL;
+  g_instructions_body = NULL;
   return 0;
 }
 
 static int scroll_instructions_on_host(void *direction)
 {
-  if (g_instructions_overlay != NULL)
-    lv_obj_scroll_by(g_instructions_overlay, 0, (int)(intptr_t)direction, LV_ANIM_OFF);
+  if (g_instructions_body != NULL)
+    lv_obj_scroll_by(g_instructions_body, 0, (int)(intptr_t)direction, LV_ANIM_OFF);
   return 0;
 }
 
@@ -1414,12 +1626,14 @@ static bool download_one(recipe_file_t *mapping,uint32_t done,uint32_t total)
   for(;;){recipe_install_progress_t progress={0};
     if(g_svc->store_install_status(&progress)!=0){g_svc->delay_ms(100);continue;}
     if(progress.state==2 || progress.state==3){complete=progress.state==2;if(!complete)report(progress.status[0]?progress.status:"Download failed; local files remain available.",done,total,COL_WARN);break;}
-    uint64_t now=g_svc->get_time_us();if(now-last>=250000){char status[STATUS_CAP]="Downloading ";text_append(status,sizeof(status),mapping->source);g_byte_progress_active=true;g_byte_done=progress.done;g_byte_total=mapping->expected_size;report(status,done,total,COL_TEXT);last=now;}
+    uint64_t now=g_svc->get_time_us();if(now-last>=250000){char status[STATUS_CAP]="Downloading ";text_append(status,sizeof(status),mapping->source);g_byte_progress_active=true;g_byte_done=progress.done;g_byte_total=mapping->expected_size?mapping->expected_size:progress.total;report(status,done,total,COL_TEXT);last=now;}
     (void)g_svc->ui_call_sync(pump_ui_on_host,NULL,1000);g_svc->delay_ms(50);
   }
   g_byte_progress_active=false;if(!complete)return false;
   recipe_file_stat_t received={0};
-  if(g_svc->file_stat(mapping->target,&received)!=0 || received.is_dir || received.size!=mapping->expected_size || !verify_sha256(mapping->target,mapping->sha256)){
+  if(g_svc->file_stat(mapping->target,&received)!=0 || received.is_dir || received.size==0 ||
+     received.size>MAX_FILE_BYTES || (mapping->expected_size && received.size!=mapping->expected_size) ||
+     !verify_sha256(mapping->target,mapping->sha256)){
     (void)g_svc->file_remove(mapping->target);report("Download size or checksum did not match. Retry or use local files.",done,total,COL_ERROR);return false;}
   return true;
 }
@@ -1446,16 +1660,292 @@ static bool extract_zip_media(recipe_media_t *media,const char *archive)
   report("ZIP files installed. Existing files were kept.",done,media->file_count,COL_OK);return done==(unsigned)media->file_count;
 }
 
+static bool queue_write_field(void *file, const char *value)
+{
+  static const char hex[] = "0123456789ABCDEF";
+  char encoded[1536];
+  size_t used = 0;
+  for (const unsigned char *p = (const unsigned char *)value; *p; p++) {
+    const bool safe = (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+                      (*p >= '0' && *p <= '9') || *p == '/' || *p == '.' ||
+                      *p == '_' || *p == '-';
+    if (safe) {
+      if (used + 1 >= sizeof(encoded)) return false;
+      encoded[used++] = (char)*p;
+    } else {
+      if (used + 3 >= sizeof(encoded)) return false;
+      encoded[used++] = '%';
+      encoded[used++] = hex[*p >> 4];
+      encoded[used++] = hex[*p & 15];
+    }
+  }
+  return g_svc->file_write(encoded, 1, used, file) == used;
+}
+
+static bool ensure_recipe_folders(void)
+{
+  for (int i = 0; i < g_recipe.folder_count; i++) {
+    if (g_svc->file_mkdir == NULL || g_svc->file_mkdir(g_recipe.folders[i]) == 0) continue;
+    recipe_file_stat_t directory = {0};
+    if (g_svc->file_stat == NULL ||
+        g_svc->file_stat(g_recipe.folders[i], &directory) != 0 || !directory.is_dir)
+      return false;
+  }
+  return true;
+}
+
+static bool queue_media_in_archive(int media_index)
+{
+  if (g_svc->open_archive_queue == NULL || g_svc->file_open == NULL ||
+      g_svc->file_write == NULL || g_svc->file_close == NULL ||
+      g_svc->file_rename == NULL || g_svc->file_remove == NULL ||
+      g_svc->file_stat == NULL) {
+    report("Archive queue handoff is not available; update Internet Archive and Recipe.",0,0,COL_WARN);
+    return false;
+  }
+  if (!ensure_recipe_folders()) {
+    report("Could not create the recipe destination folders on the SD card.",0,0,COL_ERROR);
+    return false;
+  }
+  recipe_media_t *media = &g_recipe.media[media_index];
+  recipe_file_stat_t pending = {0};
+  if (g_svc->file_stat(ARCHIVE_RECIPE_QUEUE_REQUEST, &pending) == 0) {
+    report("A Recipe download request is already waiting in the Archive queue.",0,0,COL_WARN);
+    return false;
+  }
+
+  if (g_svc->file_mkdir != NULL && g_svc->file_mkdir("/sd/config") != 0) {
+    recipe_file_stat_t directory = {0};
+    if (g_svc->file_stat("/sd/config", &directory) != 0 || !directory.is_dir) {
+      report("Could not prepare the Archive queue request folder.",0,0,COL_ERROR);
+      return false;
+    }
+  }
+  char temporary[sizeof(ARCHIVE_RECIPE_QUEUE_REQUEST) + 5];
+  (void)snprintf(temporary, sizeof(temporary), "%s.tmp", ARCHIVE_RECIPE_QUEUE_REQUEST);
+  void *file = g_svc->file_open(temporary, "wb");
+  if (file == NULL) {
+    report("Could not create an Archive queue request.",0,0,COL_ERROR);
+    return false;
+  }
+  bool ok = g_svc->file_write("IAQR1\n",1,6,file) == 6;
+  int queued = 0;
+  if (ok && media->archive_url[0]) {
+    char target[PATH_CAP], label[NAME_CAP];
+    ok = media->zip_name[0] != '\0' &&
+         join_path(target,sizeof(target),g_recipe.archive_dir,media->zip_name) &&
+         make_parent_dirs(target) &&
+         text_copy(label,sizeof(label),target + 9);
+    if (ok) {
+      char prefix[24];
+      int n = snprintf(prefix,sizeof(prefix),"%u|",media->archive_size);
+      ok = n > 0 && g_svc->file_write(prefix,1,(size_t)n,file)==(size_t)n &&
+           queue_write_field(file,media->archive_url) && g_svc->file_write("|",1,1,file)==1 &&
+           queue_write_field(file,target) && g_svc->file_write("|",1,1,file)==1 &&
+           queue_write_field(file,label) && g_svc->file_write("\n",1,1,file)==1;
+      if (ok) queued++;
+    }
+  } else if (ok) {
+    for (int i=0; i<media->file_count && ok; i++) {
+      recipe_file_t *mapping=&g_recipe.files[media->first_file+i];
+      if (!mapping->url[0] || file_exists(mapping->target)) continue;
+      if (queued >= 8 || !make_parent_dirs(mapping->target)) { ok=false; break; }
+      char label[NAME_CAP];
+      const char *relative = strncmp(mapping->target,"/sd/roms/",9)==0 ? mapping->target+9 : mapping->source;
+      if (!text_copy(label,sizeof(label),relative)) { ok=false; break; }
+      char prefix[24];
+      int n = snprintf(prefix,sizeof(prefix),"%u|",mapping->expected_size);
+      ok = n > 0 && g_svc->file_write(prefix,1,(size_t)n,file)==(size_t)n &&
+           queue_write_field(file,mapping->url) && g_svc->file_write("|",1,1,file)==1 &&
+           queue_write_field(file,mapping->target) && g_svc->file_write("|",1,1,file)==1 &&
+           queue_write_field(file,label) && g_svc->file_write("\n",1,1,file)==1;
+      if (ok) queued++;
+    }
+  }
+  const bool closed = g_svc->file_close(file) == 0;
+  if (!ok || !closed || queued == 0) {
+    (void)g_svc->file_remove(temporary);
+    report(queued == 0 ? "All files from this source are already present." :
+                         "Could not prepare all requested downloads.",0,0,COL_WARN);
+    return false;
+  }
+  (void)g_svc->file_remove(ARCHIVE_RECIPE_QUEUE_REQUEST);
+  if (g_svc->file_rename(temporary,ARCHIVE_RECIPE_QUEUE_REQUEST) != 0) {
+    (void)g_svc->file_remove(temporary);
+    report("Could not save the Archive queue request.",0,0,COL_ERROR);
+    return false;
+  }
+  report("Sending recipe files to the resumable Archive queue...",0,(uint32_t)queued,COL_TEXT);
+  if (g_svc->open_archive_queue() != 0) {
+    report("Request saved. Open Internet Archive to start these downloads.",0,(uint32_t)queued,COL_WARN);
+    return false;
+  }
+  return true;
+}
+
+static bool copy_mounted_disc(int media_index)
+{
+  recipe_media_t *media = &g_recipe.media[media_index];
+  if (g_svc->file_open == NULL || g_svc->file_read == NULL ||
+      g_svc->file_write == NULL || g_svc->file_close == NULL ||
+      g_svc->file_stat == NULL || g_svc->file_remove == NULL ||
+      g_svc->file_rename == NULL || g_svc->mem_alloc == NULL ||
+      g_svc->mem_free == NULL) {
+    report("This firmware is missing USB file-copy services.", 0, 0, COL_WARN);
+    return false;
+  }
+  char root[PATH_CAP];
+  if (!mounted_root(media, root, sizeof(root))) {
+    report("Matching USB disc no longer mounted.", 0, 0, COL_WARN);
+    return false;
+  }
+  uint8_t *buffer = g_svc->mem_alloc(16U * 1024U);
+  if (buffer == NULL) {
+    report("Not enough memory to read the USB CD-ROM.", 0, 0, COL_ERROR);
+    return false;
+  }
+  unsigned copied_files = 0;
+  unsigned existing_files = 0;
+  unsigned total_files = (unsigned)media->file_count;
+  bool failed = false;
+  g_byte_progress_active = false;
+  for (int i = 0; i < media->file_count && !g_exit_requested; ++i) {
+    recipe_file_t *mapping = &g_recipe.files[media->first_file + i];
+    if (file_exists(mapping->target)) {
+      existing_files++;
+      continue;
+    }
+    char source[PATH_CAP];
+    if (!join_path(source, sizeof(source), root, mapping->source)) {
+      failed = true;
+      break;
+    }
+    recipe_file_stat_t source_info = {0};
+    if (g_svc->file_stat(source, &source_info) != 0 || source_info.is_dir ||
+        source_info.size == 0 ||
+        (mapping->expected_size != 0 && source_info.size != mapping->expected_size)) continue;
+    if (source_info.size > MAX_FILE_BYTES || !make_parent_dirs(mapping->target)) {
+      report("USB disc file is too large or its destination folder failed.", copied_files,
+             total_files, COL_ERROR);
+      failed = true;
+      break;
+    }
+    char temporary[PATH_CAP];
+    if (!text_copy(temporary, sizeof(temporary), mapping->target) ||
+        !text_append(temporary, sizeof(temporary), ".cdrom-tmp")) {
+      report("The temporary CD-ROM copy path is too long.", copied_files,
+             total_files, COL_ERROR);
+      failed = true;
+      break;
+    }
+    recipe_file_stat_t occupied = {0};
+    if (g_svc->file_stat(mapping->target, &occupied) == 0 ||
+        g_svc->file_stat(temporary, &occupied) == 0) {
+      report("A destination or staging file already exists; it was kept.", copied_files, total_files, COL_WARN);
+      failed = true; break;
+    }
+    void *input = g_svc->file_open(source, "rb");
+    void *output = input != NULL ? g_svc->file_open(temporary, "wbx") : NULL;
+    if (input == NULL || output == NULL) {
+      if (output != NULL) {
+        (void)g_svc->file_close(output);
+        (void)g_svc->file_remove(temporary);
+      }
+      if (input != NULL) (void)g_svc->file_close(input);
+      report("Could not open the USB disc file or create its SD copy.", copied_files,
+             total_files, COL_ERROR);
+      failed = true;
+      break;
+    }
+    uint64_t copied_bytes = 0;
+    uint64_t last_progress_us = 0;
+    bool copy_ok = true;
+    while (copied_bytes < source_info.size && !g_exit_requested) {
+      const size_t want = source_info.size - copied_bytes > 16U * 1024U ?
+          16U * 1024U : (size_t)(source_info.size - copied_bytes);
+      const size_t got = g_svc->file_read(buffer, 1, want, input);
+      if (got == 0 || g_svc->file_write(buffer, 1, got, output) != got) {
+        copy_ok = false;
+        break;
+      }
+      copied_bytes += got;
+      g_byte_done = copied_bytes;
+      g_byte_total = source_info.size;
+      g_byte_progress_active = true;
+      const uint64_t now_us = g_svc->get_time_us != NULL ?
+          (uint64_t)g_svc->get_time_us() : 0;
+      if (last_progress_us == 0 || now_us - last_progress_us >= 200000U ||
+          copied_bytes == source_info.size) {
+        report(mapping->source, copied_files, total_files, COL_TEXT);
+        last_progress_us = now_us;
+      }
+    }
+    const int output_close = g_svc->file_close(output);
+    const int input_close = g_svc->file_close(input);
+    if (!copy_ok || g_exit_requested || copied_bytes != source_info.size ||
+        output_close != 0 || input_close != 0) {
+      (void)g_svc->file_remove(temporary);
+      report("USB disc read was interrupted; retry this disc copy.", copied_files,
+             total_files, COL_ERROR);
+      failed = true;
+      break;
+    }
+    recipe_file_stat_t output_info = {0};
+    if (g_svc->file_stat(temporary, &output_info) != 0 || output_info.is_dir ||
+        output_info.size != source_info.size || file_exists(mapping->target) ||
+        g_svc->file_rename(temporary, mapping->target) != 0) {
+      (void)g_svc->file_remove(temporary);
+      report("The copied disc file could not be verified or committed.", copied_files,
+             total_files, COL_ERROR);
+      failed = true;
+      break;
+    }
+    copied_files++;
+    g_byte_progress_active = false;
+    report("Copied a file from the USB CD-ROM.", copied_files, total_files, COL_OK);
+  }
+  g_svc->mem_free(buffer);
+  g_byte_progress_active = false;
+  if (failed) return false;
+  g_success = required_files_ready();
+  if (g_success) {
+    report("Required game files are ready. Existing files were kept.",
+           copied_files + existing_files, total_files, COL_OK);
+  } else if (copied_files > 0 || existing_files > 0) {
+    report("Disc copied. Insert another disc or queue the remaining files.",
+           copied_files + existing_files, total_files, COL_WARN);
+  } else {
+    report("No matching game files found. Insert the matching game disc and retry.",
+           0, total_files, COL_WARN);
+  }
+  return copied_files > 0 || existing_files > 0;
+}
+
 static bool download_media(int media_index)
 {
-  if(!g_svc->archive_download_start || !g_svc->store_install_status || !g_svc->file_stat || !g_svc->file_remove){report("Update firmware for downloads; local-file setup remains available.",0,0,COL_WARN);return false;}
   recipe_media_t *media=&g_recipe.media[media_index];
+#ifdef PAPP2_NATIVE
+  if (!strcmp(media->format,"cd-audio")) {
+    const char *sources[99],*targets[99];
+    if(media->file_count<=0||media->file_count>99)return false;
+    for(int i=0;i<media->file_count;i++){recipe_file_t *f=&g_recipe.files[media->first_file+i];sources[i]=f->source;targets[i]=f->target;}
+    const char *err=recipe_audio_run_map(sources,targets,(unsigned)media->file_count);
+    g_success=!err&&required_files_ready();
+    report(err?err:"CD audio import finished. Existing files were kept.",err?0:media->file_count,media->file_count,err?COL_WARN:COL_OK);
+    return !err;
+  }
+#endif
+  if (strcmp(media->format, "mounted-disc") == 0) return copy_mounted_disc(media_index);
+  if(!g_svc->archive_download_start || !g_svc->store_install_status || !g_svc->file_stat || !g_svc->file_remove){report("Update firmware for downloads; local-file setup remains available.",0,0,COL_WARN);return false;}
+  if (g_svc->open_archive_queue != NULL) return queue_media_in_archive(media_index);
   if(media->archive_url[0]){
     recipe_file_t archive={0};text_copy(archive.source,sizeof(archive.source),media->zip_name);
     text_copy(archive.url,sizeof(archive.url),media->archive_url);text_copy(archive.sha256,sizeof(archive.sha256),media->archive_sha256);
     archive.expected_size=media->archive_size;
     if(!join_path(archive.target,sizeof(archive.target),g_recipe.archive_dir,media->zip_name) || !download_one(&archive,0,1))return false;
-    return extract_zip_media(media,archive.target);
+    if (strcmp(media->format,"zip-files")==0) return extract_zip_media(media,archive.target);
+    report("Disc archive downloaded. Select it from the incoming list to extract its game files.",0,0,COL_OK);
+    return true;
   }
   unsigned total=0,done=0;for(int i=0;i<media->file_count;i++)if(g_recipe.files[media->first_file+i].url[0])total++;
   for(int i=0;i<media->file_count && !g_exit_requested;i++){
@@ -1505,6 +1995,54 @@ static bool df_game_ready(void)
   return false;
 }
 
+static void arj_extract_progress(void *context, uint64_t done, uint64_t total)
+{
+  (void)context;
+  g_done = (uint32_t)done;
+  g_total = (uint32_t)total;
+  report("Extracting verified Descent II files from SOW...", g_done, g_total, COL_TEXT);
+}
+
+static bool extract_arj_media(const recipe_media_t *media, const char *archive_path)
+{
+  g_success = false;
+  if (media == NULL || media->file_count <= 0 ||
+      (size_t)media->file_count > 64 || g_svc == NULL ||
+      g_svc->file_stat == NULL || g_svc->file_mkdir == NULL ||
+      g_svc->file_remove == NULL || g_svc->file_rename == NULL) {
+    report("This firmware cannot extract ARJ game archives.", 0, 0, COL_WARN);
+    return false;
+  }
+  recipe_arj_mapping_t mappings[64];
+  for (int i = 0; i < media->file_count; ++i) {
+    const recipe_file_t *file = &g_recipe.files[media->first_file + i];
+    if (!relative_path_valid(file->source) || !path_under_roms(file->target) ||
+        !make_parent_dirs(file->target)) {
+      report("The recipe contains an invalid ARJ output path.", 0, (uint32_t)media->file_count, COL_ERROR);
+      return false;
+    }
+    mappings[i].entry_name = file->source;
+    mappings[i].target_path = file->target;
+  }
+  g_done = 0;
+  g_total = (uint32_t)media->file_count;
+  report("Reading SOW archive and checking game files...", 0, g_total, COL_TEXT);
+  char error_text[STATUS_CAP] = {0};
+  const int result = recipe_arj_extract(g_svc, archive_path, mappings,
+                                        (size_t)media->file_count,
+                                        arj_extract_progress, NULL,
+                                        error_text, sizeof(error_text));
+  if (result != 0) {
+    report(error_text[0] ? error_text : "SOW extraction failed; verified files already installed were kept.",
+           g_done, g_total, COL_ERROR);
+    return false;
+  }
+  g_success = required_files_ready();
+  report("Descent II files extracted and CRC checked. Existing files were kept.",
+         g_total, g_total, COL_OK);
+  return true;
+}
+
 static bool run_recipe_for_incoming(int incoming_index)
 {
   if (g_svc->file_open == NULL || g_svc->file_close == NULL || g_svc->file_read == NULL ||
@@ -1530,6 +2068,7 @@ static bool run_recipe_for_incoming(int incoming_index)
     return false;
   }
 
+  if (strcmp(media->format, "arj-files") == 0) return extract_arj_media(media, archive);
   if (strcmp(media->format,"zip-files")==0) return extract_zip_media(media,archive);
   if (strcmp(media->format,"zip-dos-floppy")==0) {
     unsigned found=0;
@@ -1787,8 +2326,10 @@ int recipe_ui_run(const recipe_services_t *svc)
         svc->log_printf("recipe: gamepad A select focus=%d\n", g_focused_incoming);
       g_requested_incoming = g_focused_incoming;
     }
-    if ((b && !previous[RECIPE_INPUT_B]) || (menu && !previous[RECIPE_INPUT_MENU]) ||
-        (svc->input_l3_read != NULL && svc->input_l3_read())) {
+    if (g_instructions_overlay != NULL && b && !previous[RECIPE_INPUT_B]) {
+      (void)svc->ui_call_sync(close_instructions_on_host, NULL, 1000);
+    } else if ((b && !previous[RECIPE_INPUT_B]) || (menu && !previous[RECIPE_INPUT_MENU]) ||
+               (svc->input_l3_read != NULL && svc->input_l3_read())) {
       if (svc->log_printf != NULL)
         svc->log_printf("recipe: gamepad Back pressed (B=%d menu=%d)\n", b, menu);
       g_exit_requested = true;

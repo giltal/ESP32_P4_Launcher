@@ -34,7 +34,7 @@
       "optional": true
     }
   ],
-  "instructions": "This is a development data-inspection shell; supplying these files does not turn it into a complete playable game.\n\nFILES / FOLDERS\n\n/sd/roms/tiberiansun/ — Root folder for Tiberian Sun MIX files and game data\n\n/sd/roms/tiberiansun/tibsun.mix — Base Tiberian Sun data\n\n/sd/roms/tiberiansun/maps01.mix — Base map data\n\n/sd/roms/tiberiansun/multi.mix — Multiplayer map data\n\n/sd/roms/tiberiansun/scores.mix — Base music data\n\n/sd/roms/tiberiansun/*.mix — Optional expansion and movie MIX files",
+  "instructions": "This is a development data-inspection shell; supplying these files does not turn it into a complete playable game.\n\nFILES / FOLDERS\n\n/sd/roms/tiberiansun/ - Root folder for Tiberian Sun MIX files and game data\n\n/sd/roms/tiberiansun/tibsun.mix - Base Tiberian Sun data\n\n/sd/roms/tiberiansun/maps01.mix - Base map data\n\n/sd/roms/tiberiansun/multi.mix - Multiplayer map data\n\n/sd/roms/tiberiansun/scores.mix - Base music data\n\n/sd/roms/tiberiansun/*.mix - Optional expansion and movie MIX files",
   "media": [],
   "sources": [
     {
@@ -42,5 +42,7 @@
       "note": "Engine source and data instructions; provide original/shareware game files, not source code"
     }
   ],
-  "title": "Tiberian Sun (OpenTS P4 Port)"
+  "title": "Tiberian Sun (OpenTS P4 Port)",
+  "freeware": true,
+  "game_data_notice": "EA released Tiberian Sun and Firestorm as freeware. Use an authorized freeware release and support the original developers when you can."
 }

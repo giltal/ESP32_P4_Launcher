@@ -16,7 +16,7 @@
       "note": "Free shareware/support data; full owned-game data may replace it"
     }
   ],
-  "instructions": "Provide the complete matching data set from your original installation or the verified download choice below. Keep filenames and subfolders as listed.\n\nFILES / FOLDERS\n\n/sd/roms/doom/doom1.wad — Free shareware/support data; full owned-game data may replace it\n\n/sd/roms/doom/prboom.wad — Free shareware/support data; full owned-game data may replace it",
+  "instructions": "Provide the complete matching data set from your original installation or the verified download choice below. Keep filenames and subfolders as listed.\n\nFILES / FOLDERS\n\n/sd/roms/doom/doom1.wad - Free shareware/support data; full owned-game data may replace it\n\n/sd/roms/doom/prboom.wad - Free shareware/support data; full owned-game data may replace it",
   "media": [
     {
       "format": "download",

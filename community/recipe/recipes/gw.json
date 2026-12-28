@@ -12,7 +12,7 @@
       "note": "compatible Game & Watch .gw ROM"
     }
   ],
-  "instructions": "Choose a compatible game ROM you own or a homebrew release, copy it into the folder below, and use Select game in the launcher.\n\ncompatible Game & Watch .gw ROM\n\nFILES / FOLDERS\n\n/sd/roms/gw/* — compatible Game & Watch .gw ROM",
+  "instructions": "Choose a compatible game ROM you own or a homebrew release, copy it into the folder below, and use Select game in the launcher.\n\ncompatible Game & Watch .gw ROM\n\nFILES / FOLDERS\n\n/sd/roms/gw/* - compatible Game & Watch .gw ROM",
   "media": [],
   "sources": [],
   "title": "Game & Watch"

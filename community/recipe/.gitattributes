@@ -1,0 +1,6 @@
+# Preserve upstream notices and unchanged third-party source verbatim.
+audio-port/libchdr/** linguist-vendored -whitespace
+audio-port/notices/** linguist-vendored -whitespace
+third_party/7zip-arj/*.txt linguist-vendored -whitespace
+audio-port/corresponding-source.tar.xz binary
+recipe.papp binary

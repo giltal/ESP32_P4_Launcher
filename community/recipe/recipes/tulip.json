@@ -13,7 +13,7 @@
       "optional": true
     }
   ],
-  "instructions": "Provide the complete matching data set from your original installation or the verified download choice below. Keep filenames and subfolders as listed.\n\nThe app creates tulip.lfs on first start; do not download or overwrite a filesystem image.\n\nFILES / FOLDERS\n\n/sd/roms/tulip/ — For tulip.lfs, Tulip's files (made on first start)",
+  "instructions": "Provide the complete matching data set from your original installation or the verified download choice below. Keep filenames and subfolders as listed.\n\nThe app creates tulip.lfs on first start; do not download or overwrite a filesystem image.\n\nFILES / FOLDERS\n\n/sd/roms/tulip/ - For tulip.lfs, Tulip's files (made on first start)",
   "media": [],
   "sources": [],
   "title": "Tulip CC"

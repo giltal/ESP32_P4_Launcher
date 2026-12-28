@@ -17,7 +17,7 @@
       "note": "Tyrian 2.1 item data"
     }
   ],
-  "instructions": "Provide the complete matching data set from your original installation or the verified download choice below. Keep filenames and subfolders as listed.\n\nThis current port reads /sd/tyrian/data and stores configuration under /sd/tyrian; its former /sd/roms/opentyrian listing was incorrect.\n\nFILES / FOLDERS\n\n/sd/tyrian/data/tyrian1.lvl — Tyrian 2.1 game data; this port uses /sd/tyrian/data\n\n/sd/tyrian/data/tyrian.hdt — Tyrian 2.1 item data",
+  "instructions": "Provide the complete matching data set from your original installation or the verified download choice below. Keep filenames and subfolders as listed.\n\nThis current port reads /sd/tyrian/data and stores configuration under /sd/tyrian; its former /sd/roms/opentyrian listing was incorrect.\n\nFILES / FOLDERS\n\n/sd/tyrian/data/tyrian1.lvl - Tyrian 2.1 game data; this port uses /sd/tyrian/data\n\n/sd/tyrian/data/tyrian.hdt - Tyrian 2.1 item data",
   "media": [
     {
       "format": "zip-files",

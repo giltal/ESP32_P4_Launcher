@@ -23,7 +23,7 @@
       "optional": true
     }
   ],
-  "instructions": "Provide the complete matching data set from your original installation or the verified download choice below. Keep filenames and subfolders as listed.\n\nFILES / FOLDERS\n\n/sd/roms/quake2/baseq2/pak0.pak — Quake II original or demo baseq2 data\n\n/sd/roms/quake2/baseq2/players — Required player models and skins from the same installation\n\n/sd/roms/quake2/baseq2/video — Optional original movies",
+  "instructions": "Provide the complete matching data set from your original installation or the verified download choice below. Keep filenames and subfolders as listed.\n\nFILES / FOLDERS\n\n/sd/roms/quake2/baseq2/pak0.pak - Quake II original or demo baseq2 data\n\n/sd/roms/quake2/baseq2/players - Required player models and skins from the same installation\n\n/sd/roms/quake2/baseq2/video - Optional original movies",
   "media": [],
   "sources": [
     {

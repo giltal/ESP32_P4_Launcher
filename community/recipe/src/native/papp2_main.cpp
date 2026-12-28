@@ -15,7 +15,7 @@ __attribute__((section(".papp_manifest"), used))
 extern const papp_manifest_t __papp_manifest = {
     .magic = PAPP_MANIFEST_MAGIC, .sdk_version = PAPP_SDK_VERSION,
     .id = "tool.recipe", .name = "Recipe Installer",
-    .version = PAPP_APP_VERSION, .main_stack = 32768,
+    .version = PAPP_APP_VERSION, .main_stack = 196608,
 };
 
 extern "C" int recipe_ui_run(const recipe_services_t *svc);
@@ -53,6 +53,7 @@ static bool save_builtin_recipe(const recipe_builtin_t *recipe, char *path, size
     return true;
 }
 
+extern "C" void recipe_audio_ui(void);
 static const recipe_builtin_t *choose_builtin_recipe()
 {
     constexpr size_t page_size = 5;
@@ -61,9 +62,11 @@ static const recipe_builtin_t *choose_builtin_recipe()
         const size_t page_end = std::min(page_start + page_size, (size_t)RECIPE_BUILTIN_COUNT);
         const bool have_previous = page_start != 0;
         const bool have_next = page_end < RECIPE_BUILTIN_COUNT;
-        const char *items[7]{};
-        int recipe_indices[7]{};
+        const char *items[8]{};
+        int recipe_indices[8]{};
         int item_count = 0;
+        int audio_index = -1;
+        if (!have_previous) {audio_index=item_count;items[item_count]="Extract CD audio tracks";recipe_indices[item_count++]=-1;}
         int previous_index = -1, next_index = -1;
         if (have_previous) { previous_index = item_count; items[item_count] = "Previous page"; recipe_indices[item_count++] = -1; }
         for (size_t i = page_start; i < page_end; ++i) {
@@ -73,6 +76,7 @@ static const recipe_builtin_t *choose_builtin_recipe()
         if (have_next) { next_index = item_count; items[item_count] = "Next page"; recipe_indices[item_count++] = -1; }
         const int choice = papp_ui_menu("Get game data", items, item_count, have_previous ? 1 : 0);
         if (choice < 0 || choice >= item_count) return nullptr;
+        if (choice == audio_index) { recipe_audio_ui(); if(papp_exit_requested()) return nullptr; continue; }
         if (choice == previous_index) { page_start = page_start > page_size ? page_start - page_size : 0; continue; }
         if (choice == next_index) { page_start = page_end; continue; }
         const int recipe_index = recipe_indices[choice];
@@ -84,6 +88,7 @@ static bool resolve_recipe_argument(int argc, char **argv, char **resolved_argv)
 {
     const recipe_builtin_t *selected = nullptr;
     if (argc > 1 && argv && argv[1] && std::strncmp(argv[1], "recipe:", 7) == 0) {
+        if (!std::strcmp(argv[1]+7,"audio")) { recipe_audio_ui(); return false; }
         selected = find_builtin_recipe(argv[1] + 7);
         if (!selected) {
             papp_ui_message("Game data recipe", "No built-in recipe matches this game.");
@@ -344,6 +349,13 @@ static int app_arg(char *out, int cap)
     out[copied] = 0;
     return (int)copied;
 }
+static int open_archive_queue(void)
+{
+    /* Use the known Tools install path here. This avoids ambiguity if another
+     * package registers the same app id and also gives older 0.44 launcher
+     * builds a direct target to validate before the hand-off. */
+    return papp_ui_open_app("/sd/apps/Tools/internet_archive/internet_archive.papp", "recipe-queue");
+}
 static int log_printf(const char *fmt, ...)
 {
     char b[256]; va_list ap; va_start(ap, fmt); int n = std::vsnprintf(b,sizeof(b),fmt,ap); va_end(ap);
@@ -372,6 +384,7 @@ extern "C" int main(int argc, char **argv)
     svc.mem_alloc=[](size_t n)->void*{return papp_alloc(n,PAPP_MEM_LARGE,16);}; svc.mem_caps_alloc=alloc_caps; svc.mem_free=papp_free;
     svc.delay_ms=delay_ms; svc.get_time_us=time_us; svc.touch_read=read_touch; svc.input_l3_read=input_l3; svc.display_get_size=get_display_size;
     svc.app_get_arg=app_arg; svc.log_printf=log_printf;
+    svc.open_archive_queue=open_archive_queue;
     int result=recipe_ui_run(&svc);
     papp_disp_surface_destroy(s_surface); s_surface=nullptr;
     return result;

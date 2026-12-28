@@ -13,7 +13,7 @@
       "optional": true
     }
   ],
-  "instructions": "Provide the complete matching data set from your original installation or the verified download choice below. Keep filenames and subfolders as listed.\n\nFILES / FOLDERS\n\n/sd/roms/netsurf — Optional settings, cookies, bookmarks and history; built-in resources suffice",
+  "instructions": "Provide the complete matching data set from your original installation or the verified download choice below. Keep filenames and subfolders as listed.\n\nFILES / FOLDERS\n\n/sd/roms/netsurf - Optional settings, cookies, bookmarks and history; built-in resources suffice",
   "media": [],
   "sources": [],
   "title": "NetSurf"

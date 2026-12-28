@@ -38,7 +38,8 @@ def generate_builtin_catalog() -> None:
         # The community catalog uses app metadata at the JSON root. The legacy
         # extraction engine consumes the recipe body under `extract`; generate
         # that documented launch format when serializing a selected recipe.
-        extract_keys = ("version", "archive_dir", "folders", "instructions", "media")
+        extract_keys = ("version", "archive_dir", "folders", "instructions",
+                        "freeware", "game_data_notice", "media")
         extraction = {key: document[key] for key in extract_keys if key in document}
         if not all(key in extraction for key in ("version", "archive_dir", "instructions", "media")):
             raise SystemExit(f"{path}: recipe is missing extraction fields")
@@ -72,12 +73,16 @@ def main() -> int:
     lvgl_dir = ROOT / "launcher" / "managed_components" / "lvgl__lvgl"
     if not (lvgl_dir / "src" / "lvgl.h").is_file():
         raise SystemExit("LVGL is not installed; run `idf.py reconfigure` in launcher/ first")
+    (BUILD / "temp").mkdir(parents=True, exist_ok=True)
+    os.environ.setdefault("TMPDIR", str(BUILD / "temp"))
     generate_builtin_catalog()
 
     miniz = APP / "miniz"
     sources = [
         SRC / "native" / "papp2_main.cpp",
         SRC / "main.c",
+        SRC / "arj_extract.c",
+        SRC / "arj_decode.c",
         APP / "launcher_ui" / "iso9660_extract.c",
         miniz / "miniz.c",
         miniz / "miniz_tdef.c",
@@ -87,7 +92,7 @@ def main() -> int:
     includes = [str(ROOT / "components" / "papp_abi" / "include"),
                 str(SDK / "include"), str(SRC), str(SRC / "native"),
                 str(APP), str(APP / "launcher_ui"), str(miniz), str(GENERATED)]
-    flags = ["-DPAPP_APP_SIDE=1", "-DPAPP2_NATIVE=1", "-DLV_CONF_INCLUDE_SIMPLE=1",
+    flags = [f"-ffile-prefix-map={ROOT}=.", "-DPAPP_APP_SIDE=1", "-DPAPP2_NATIVE=1", "-DLV_CONF_INCLUDE_SIMPLE=1",
              "-DMINIZ_NO_TIME=1", "-Wno-unused-function", "-Wno-unused-variable",
              "-Wno-sign-compare", "-Wno-missing-field-initializers"]
     cpp_flags = ["-std=gnu++17", "-D_Static_assert=static_assert", "-fno-exceptions",
@@ -105,6 +110,26 @@ def main() -> int:
         "icon_dir": str(APP),
         "jobs": os.cpu_count() or 4,
     }
+    # Dependencies are compiled for the same ILP32F ABI as the PAPP, not from host libraries.
+    # Running the normal app build is sufficient. The matching redistributable source is included and hash-pinned.
+    port = APP / "audio-port"
+    sys.path.insert(0, str(port))
+    import prepare as audio_builder
+    audio_builder.ensure()
+    deps_build = BUILD / "audio-deps"
+    vendor = deps_build / "src"
+    deps = deps_build / "native-deps"
+    includes.extend(str(p) for p in (
+        APP / "audio", ROOT / "apps/education/common", port / "libchdr/include",
+        vendor / "libcdio-2.1.0/include", vendor / "libcdio-paranoia-10.2+2.0.2/include",
+        deps / "include", deps_build / "codecs/install/include", vendor / "shine-3.1.1/src/lib",
+    ))
+    options["extra_libs"] = [str(deps / "librecipeaudio.a")] + [
+        str(deps_build / "codec-guard" / n) for n in
+        ("libFLAC.a", "libvorbisenc.a", "libvorbis.a", "libogg.a")
+    ]
+    options["jobs"] = 4
+    sources += sorted((APP / "audio").glob("*.c")) + [ROOT / "apps/education/common/edu_ui.c"]
     sources = edubuild.lvgl([str(path) for path in sources], options)
     papp_build.build("recipe", [str(path) for path in sources], **options)
     output = BUILD / "recipe.papp"

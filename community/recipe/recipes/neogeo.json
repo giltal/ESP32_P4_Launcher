@@ -20,7 +20,7 @@
       "note": "Compatible complete game ROM set; individual random ROM files do not suffice"
     }
   ],
-  "instructions": "Provide the complete matching data set from your original installation or the verified download choice below. Keep filenames and subfolders as listed.\n\nFILES / FOLDERS\n\n/sd/roms/neogeo/neogeo.zip — BIOS matching this GnGeo core\n\n/sd/roms/neogeo/gngeo_data.zip — GnGeo ROM driver database\n\n/sd/roms/neogeo/*.zip — Compatible complete game ROM set; individual random ROM files do not suffice",
+  "instructions": "Provide the complete matching data set from your original installation or the verified download choice below. Keep filenames and subfolders as listed.\n\nFILES / FOLDERS\n\n/sd/roms/neogeo/neogeo.zip - BIOS matching this GnGeo core\n\n/sd/roms/neogeo/gngeo_data.zip - GnGeo ROM driver database\n\n/sd/roms/neogeo/*.zip - Compatible complete game ROM set; individual random ROM files do not suffice",
   "media": [],
   "sources": [],
   "title": "Neo Geo"

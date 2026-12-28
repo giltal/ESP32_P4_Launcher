@@ -51,4 +51,5 @@ typedef struct recipe_services {
   int (*display_get_size)(int *, int *);
   int (*app_get_arg)(char *, int);
   int (*log_printf)(const char *, ...);
+  int (*open_archive_queue)(void);
 } recipe_services_t;

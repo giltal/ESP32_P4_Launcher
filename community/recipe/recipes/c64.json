@@ -30,7 +30,7 @@
       "optional": true
     }
   ],
-  "instructions": "Provide the complete matching data set from your original installation or the verified download choice below. Keep filenames and subfolders as listed.\n\nFILES / FOLDERS\n\n/sd/roms/c64/bios/basic.rom — 8 KiB BASIC ROM\n\n/sd/roms/c64/bios/kernal.rom — 8 KiB KERNAL ROM\n\n/sd/roms/c64/bios/char.rom — 4 KiB character ROM\n\n/sd/roms/c64/bios/1541.rom — 16 KiB drive ROM\n\n/sd/roms/c64/*.d64 — Optional disk; BASIC can run without a disk",
+  "instructions": "Provide the complete matching data set from your original installation or the verified download choice below. Keep filenames and subfolders as listed.\n\nFILES / FOLDERS\n\n/sd/roms/c64/bios/basic.rom - 8 KiB BASIC ROM\n\n/sd/roms/c64/bios/kernal.rom - 8 KiB KERNAL ROM\n\n/sd/roms/c64/bios/char.rom - 4 KiB character ROM\n\n/sd/roms/c64/bios/1541.rom - 16 KiB drive ROM\n\n/sd/roms/c64/*.d64 - Optional disk; BASIC can run without a disk",
   "media": [],
   "sources": [],
   "title": "Commodore 64"
