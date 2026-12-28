@@ -1,0 +1,8 @@
+{
+  "author": "NonaSuomy / PAX",
+  "version": "0.5.1",
+  "description": "Import game data, including Descent II SOW, and extract CD audio tracks to WAV, FLAC, Ogg Vorbis or MP3.",
+  "category": "tools",
+  "license": "GPL-3.0-or-later",
+  "source": "https://github.com/NonaSuomy/ESP32_P4_Launcher/tree/8c439bd477810b88fa6ab6a9475b9e63d4a89446/community/recipe"
+}
