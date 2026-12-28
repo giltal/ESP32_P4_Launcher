@@ -1,5 +1,6 @@
 /*
- * BSP display — EK79007 1024x600 MIPI-DSI panel (2 lanes), double-buffered DPI, RGB565.
+ * BSP display — EK79007 1024x600 MIPI-DSI panel (2 lanes), triple-buffered DPI, RGB565.
+ * Three framebuffers: lx_comp draws the next picture while the panel still scans the last one.
  * Mounted upside down in the board: bsp_info's display_rot = 180 turns the picture.
  * Init commands, timing and the active-low backlight from Mallow's (youkorr) port, which ran on the
  * board (the panel's own init table, esp_lcd_ek79007's default, plus COLMOD 0x55 for RGB565).
@@ -23,7 +24,7 @@
 
 static const char *TAG = "bsp_disp";
 
-#define NUM_FBS 2
+#define NUM_FBS 3
 
 static esp_lcd_panel_handle_t s_panel;
 static uint16_t *s_fbs[NUM_FBS];
@@ -126,12 +127,13 @@ esp_err_t bsp_display_init(void)
     ESP_RETURN_ON_ERROR(esp_lcd_dpi_panel_register_event_callbacks(s_panel, &cbs, NULL), TAG, "callbacks");
     ESP_RETURN_ON_ERROR(esp_lcd_panel_init(s_panel), TAG, "DPI start");
 
-    void *fb0 = NULL, *fb1 = NULL;
-    ESP_RETURN_ON_ERROR(esp_lcd_dpi_panel_get_frame_buffer(s_panel, NUM_FBS, &fb0, &fb1), TAG, "fbs");
+    void *fb0 = NULL, *fb1 = NULL, *fb2 = NULL;
+    ESP_RETURN_ON_ERROR(esp_lcd_dpi_panel_get_frame_buffer(s_panel, NUM_FBS, &fb0, &fb1, &fb2), TAG, "fbs");
     s_fbs[0] = fb0;
     s_fbs[1] = fb1;
+    s_fbs[2] = fb2;
 
-    /* Black in both buffers before the backlight comes on (no white flash) */
+    /* Black in every buffer before the backlight comes on (no white flash) */
     size_t bytes = BOARD_LCD_H_RES * BOARD_LCD_V_RES * 2;
     for (int i = 0; i < NUM_FBS; i++) {
         memset(s_fbs[i], 0, bytes);
@@ -142,7 +144,8 @@ esp_err_t bsp_display_init(void)
     bsp_display_backlight(100);
     board_set_cap(BSP_CAP_DISPLAY);
 
-    ESP_LOGI(TAG, "EK79007 %dx%d up, fb0=%p fb1=%p", BOARD_LCD_H_RES, BOARD_LCD_V_RES, s_fbs[0], s_fbs[1]);
+    ESP_LOGI(TAG, "EK79007 %dx%d up, %d framebuffers: %p %p %p", BOARD_LCD_H_RES, BOARD_LCD_V_RES, NUM_FBS,
+             s_fbs[0], s_fbs[1], s_fbs[2]);
     return ESP_OK;
 }
 
